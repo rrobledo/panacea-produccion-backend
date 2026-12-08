@@ -12,8 +12,3 @@ class StockMovimientoRead(BaseModel):
     cantidad: float
     referencia: str | None
     fecha: datetime
-
-
-class AjusteStockCreate(BaseModel):
-    cantidad: float
-    motivo: str

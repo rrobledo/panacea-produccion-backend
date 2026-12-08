@@ -560,8 +560,9 @@ ESTADOS_BORRABLES = ("ASIGNADA", "CANCELADA")
 async def eliminar_orden(session: AsyncSession, orden: OrdenProduccion) -> None:
     """Borra una orden que nunca llegó a producirse, con sus reservas.
 
-    Solo `ASIGNADA` y `CANCELADA`: una `EN_PRODUCCION` ya consumió insumos y
-    borrarla dejaría un CONSUMO sin orden que lo explique, y una `FINALIZADA`
+    Solo `ASIGNADA` y `CANCELADA`: una `EN_PRODUCCION` puede tener CONSUMO
+    históricos (de antes de quitarse el consumo al iniciar) que quedarían sin
+    orden que los explique, y una `FINALIZADA`
     tiene ProductoFabricado apuntándola con un FK sin cascade, así que el
     borrado fallaría con un error de base opaco (design.md Decision 4).
 
@@ -599,25 +600,8 @@ async def iniciar_produccion(session: AsyncSession, orden: OrdenProduccion) -> O
             detail=f"Invalid transition: '{orden.estado}' -> 'EN_PRODUCCION'. Expected current state: 'ASIGNADA'",
         )
 
-    # STOCK_FALTANTES_BLOQUEA_INICIO=false desactiva solo esta validación: el
-    # CONSUMO de abajo se registra igual y el insumo puede quedar en negativo
-    # (ver app/config.py).
-    if get_settings().stock_faltantes_bloquea_inicio:
-        faltantes = []
-        for linea in orden.insumos:
-            if linea.insumo.cantidad < linea.cantidad:
-                faltantes.append(
-                    f"{linea.insumo.nombre}: necesita {linea.cantidad}, disponible {linea.insumo.cantidad}"
-                )
-        if faltantes:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail="Stock físico insuficiente para iniciar producción: " + "; ".join(faltantes),
-            )
-
-    for linea in orden.insumos:
-        session.add(stock_service.crear_consumo(linea.insumo, linea.cantidad, orden.codigo, orden.id))
-
+    # Iniciar no valida stock ni registra CONSUMO: a pedido, ningún proceso
+    # modifica `insumos.cantidad` de forma automática.
     orden.estado = "EN_PRODUCCION"
     setattr(orden, ORDEN_PRODUCCION_ESTADO_TIMESTAMP_FIELD["EN_PRODUCCION"], datetime.now(timezone.utc))
     await session.commit()

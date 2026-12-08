@@ -2,7 +2,6 @@ from datetime import date
 
 from sqlalchemy import select
 
-from app.config import get_settings
 from app.models.insumos import Insumos
 from app.models.ordenes_produccion import OrdenProduccionProductoLinea
 from app.models.productos import Costos, Productos
@@ -199,32 +198,10 @@ async def test_finalizar_requires_motivo_and_ubicacion_when_desperdicio_positive
     assert response.status_code == 400  # pydantic validation error (see main.py validation_exception_handler)
 
 
-async def test_iniciar_blocks_when_insufficient_physical_stock(client, session, monkeypatch):
-    # El control está apagado por default (ver app/config.py), así que este
-    # test lo prende explícitamente para cubrir la rama que bloquea.
-    harina = await _make_insumo(session, nombre="Harina", cantidad=10)
-    producto = await _make_producto(session, codigo="P12", nombre="Pan3", lote_produccion=100)
-    await _make_costo(session, producto, harina, cantidad=50)
-    await _make_programacion(session, producto, FECHA, plan=100, responsable="Panaderia")
-
-    generar = await client.post("/costos/ordenes-produccion/generar", json={"fecha": FECHA.isoformat()})
-    orden_id = generar.json()[0]["id"]
-
-    monkeypatch.setenv("STOCK_FALTANTES_BLOQUEA_INICIO", "true")
-    get_settings.cache_clear()
-    try:
-        response = await client.post(f"/costos/ordenes-produccion/{orden_id}/iniciar")
-    finally:
-        get_settings.cache_clear()
-
-    assert response.status_code == 422
-    assert "insuficiente" in response.json()["detail"].lower()
-
-
-async def test_iniciar_allows_insufficient_stock_when_control_disabled(client, session, monkeypatch):
-    # Es el comportamiento por default hoy; el setenv de abajo lo deja
-    # explícito para que el test siga cubriendo esta rama si el default cambia.
-    harina = await _make_insumo(session, nombre="Harina17", cantidad=10)
+async def test_iniciar_no_valida_stock_ni_modifica_el_insumo(client, session):
+    # Iniciar ya no exige stock ni descuenta insumos: la orden arranca aunque
+    # la cantidad del insumo sea menor a lo que necesita, y la cantidad queda igual.
+    harina = await _make_insumo(session, nombre="Harina17", cantidad=10, precio=500)
     producto = await _make_producto(session, codigo="P17", nombre="Pan17", lote_produccion=100)
     await _make_costo(session, producto, harina, cantidad=50)
     await _make_programacion(session, producto, FECHA, plan=100, responsable="Panaderia")
@@ -232,18 +209,13 @@ async def test_iniciar_allows_insufficient_stock_when_control_disabled(client, s
     generar = await client.post("/costos/ordenes-produccion/generar", json={"fecha": FECHA.isoformat()})
     orden_id = generar.json()[0]["id"]
 
-    monkeypatch.setenv("STOCK_FALTANTES_BLOQUEA_INICIO", "false")
-    get_settings.cache_clear()
-    try:
-        response = await client.post(f"/costos/ordenes-produccion/{orden_id}/iniciar")
-    finally:
-        get_settings.cache_clear()
+    response = await client.post(f"/costos/ordenes-produccion/{orden_id}/iniciar")
 
     assert response.status_code == 200
     assert response.json()["estado"] == "EN_PRODUCCION"
-    # El CONSUMO se registra igual: el insumo queda en negativo (10 - 50).
     await session.refresh(harina)
-    assert harina.cantidad == -40
+    assert harina.cantidad == 10
+    assert harina.precio == 500
 
 
 async def test_cancelar_releases_reserva_for_new_orden(client, session):

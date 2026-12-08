@@ -113,7 +113,7 @@ async def test_reserva_lleva_orden_id(client, session):
     assert movimientos[0].referencia == orden.codigo
 
 
-async def test_consumo_lleva_orden_id(client, session):
+async def test_iniciar_no_registra_consumo(client, session):
     harina = await _make_insumo(session)
     producto = await _make_producto(session, codigo="F1E", nombre="Pan")
     await _make_costo(session, producto, harina, cantidad=50)
@@ -127,8 +127,7 @@ async def test_consumo_lleva_orden_id(client, session):
     consumos = (
         await session.execute(select(StockMovimiento).where(StockMovimiento.tipo == "CONSUMO"))
     ).scalars().all()
-    assert len(consumos) == 1
-    assert consumos[0].orden_id == orden.id
+    assert consumos == []
 
 
 async def test_borrar_la_orden_no_deja_movimientos_huerfanos(client, session):

@@ -8,14 +8,14 @@ class InsumoBase(BaseModel):
 
 
 class InsumoCreate(InsumoBase):
-    # Cantidad de apertura del insumo nuevo — sigue siendo editable solo en
-    # la creación (ver design.md Decision 3); a partir de ahí se calcula
-    # desde stock_movimientos.
     cantidad: float
 
 
 class InsumoUpdate(InsumoBase):
-    pass
+    # Ningún proceso automático toca la cantidad (se quitaron el ajuste de
+    # stock y el consumo al iniciar órdenes), así que se edita a mano acá.
+    # Opcional para no romper clientes que todavía no la mandan.
+    cantidad: float | None = None
 
 
 class InsumoRead(InsumoBase):

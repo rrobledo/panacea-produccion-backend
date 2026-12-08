@@ -11,16 +11,6 @@ class Settings(BaseSettings):
     cron_secret: str = ""
     cors_origins: str = ""
 
-    # Si es False, iniciar producción NO valida que haya stock físico
-    # suficiente para las líneas de insumo de la orden: la RESERVA (al
-    # generar) y el CONSUMO (al iniciar) se siguen registrando igual, así que
-    # el insumo puede quedar en negativo.
-    #
-    # Está en False a propósito: pedido explícito del usuario para no frenar
-    # producción mientras el stock cargado no refleja la realidad. Es un
-    # estado temporal — se vuelve a prender con
-    # STOCK_FALTANTES_BLOQUEA_INICIO=true, sin tocar código.
-    stock_faltantes_bloquea_inicio: bool = False
     # MOTOR_GRAFO=true hace que el preview y la generación exploten la receta por
     # el grafo de procesos en vez de por `costos` + `producto_base_id`. Arranca
     # apagado a propósito: cambia lo que se reserva de insumos, y el criterio

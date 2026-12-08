@@ -24,7 +24,7 @@ async def test_create_insumo_with_zero_cantidad_seeds_no_movement(client):
     assert response.json() == []
 
 
-async def test_put_insumo_no_longer_accepts_cantidad(client):
+async def test_put_insumo_edita_precio_y_cantidad(client):
     insumo = await _create_insumo(client, cantidad=100)
 
     response = await client.put(
@@ -34,25 +34,31 @@ async def test_put_insumo_no_longer_accepts_cantidad(client):
     assert response.status_code == 200
     body = response.json()
     assert body["nombre"] == "Harina 0000"
-    assert body["cantidad"] == 100  # unchanged — cantidad in the payload is ignored
+    assert body["precio"] == 1200
+    assert body["cantidad"] == 999
 
 
-async def test_ajustar_stock_creates_movement_and_updates_cantidad(client):
+async def test_put_insumo_sin_cantidad_la_deja_igual(client):
+    insumo = await _create_insumo(client, cantidad=100)
+
+    response = await client.put(
+        f"/costos/insumos/{insumo['id']}",
+        json={"nombre": "Harina 0000", "unidad_medida": "KG", "precio": 1200},
+    )
+    assert response.status_code == 200
+    assert response.json()["cantidad"] == 100
+
+
+async def test_ajuste_de_stock_ya_no_existe(client):
     insumo = await _create_insumo(client, cantidad=100)
 
     response = await client.post(
         f"/costos/insumos/{insumo['id']}/movimientos", json={"cantidad": -20, "motivo": "Merma por rotura"}
     )
-    assert response.status_code == 201
-    assert response.json()["tipo"] == "AJUSTE"
-    assert response.json()["cantidad"] == -20
+    assert response.status_code == 405
 
     get_response = await client.get(f"/costos/insumos/{insumo['id']}")
-    assert get_response.json()["cantidad"] == 80
-
-    history = await client.get(f"/costos/insumos/{insumo['id']}/movimientos")
-    tipos = [m["tipo"] for m in history.json()]
-    assert tipos == ["AJUSTE", "AJUSTE"]  # most recent first: the manual ajuste, then apertura
+    assert get_response.json()["cantidad"] == 100
 
 
 async def test_insumo_comprometido_and_disponible_reflect_open_reservas(client, session):

@@ -5,7 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.deps import get_session
 from app.models.insumos import Insumos
 from app.schemas.insumos import InsumoCreate, InsumoRead, InsumoUpdate
-from app.schemas.stock import AjusteStockCreate, StockMovimientoRead
+from app.schemas.stock import StockMovimientoRead
 from app.services import stock_service
 
 router = APIRouter(prefix="/insumos", tags=["insumos"])
@@ -58,7 +58,7 @@ async def get_insumo(insumo_id: int, session: AsyncSession = Depends(get_session
 @router.put("/{insumo_id}", response_model=InsumoRead)
 async def update_insumo(insumo_id: int, payload: InsumoUpdate, session: AsyncSession = Depends(get_session)):
     insumo = await _get_insumo_or_404(session, insumo_id)
-    for field, value in payload.model_dump().items():
+    for field, value in payload.model_dump(exclude_none=True).items():
         setattr(insumo, field, value)
     await session.commit()
     await session.refresh(insumo)
@@ -77,9 +77,3 @@ async def delete_insumo(insumo_id: int, session: AsyncSession = Depends(get_sess
 async def list_movimientos(insumo_id: int, session: AsyncSession = Depends(get_session)):
     await _get_insumo_or_404(session, insumo_id)
     return await stock_service.list_movimientos(session, insumo_id)
-
-
-@router.post("/{insumo_id}/movimientos", response_model=StockMovimientoRead, status_code=status.HTTP_201_CREATED)
-async def ajustar_stock(insumo_id: int, payload: AjusteStockCreate, session: AsyncSession = Depends(get_session)):
-    insumo = await _get_insumo_or_404(session, insumo_id)
-    return await stock_service.crear_ajuste(session, insumo, payload.cantidad, payload.motivo)

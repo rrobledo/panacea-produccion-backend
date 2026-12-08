@@ -9,15 +9,9 @@ from app.models.ordenes_produccion import OrdenProduccion, OrdenProduccionInsumo
 from app.models.stock_movimiento import StockMovimiento
 
 
-async def crear_ajuste(session: AsyncSession, insumo: Insumos, cantidad: float, motivo: str) -> StockMovimiento:
-    movimiento = StockMovimiento(
-        insumo_id=insumo.id, tipo="AJUSTE", cantidad=cantidad, referencia=motivo, fecha=datetime.now(timezone.utc)
-    )
-    session.add(movimiento)
-    insumo.cantidad = insumo.cantidad + cantidad
-    await session.commit()
-    await session.refresh(movimiento)
-    return movimiento
+# Ningún código modifica `insumos.cantidad` ni `insumos.precio` de forma
+# automática: se quitaron a pedido el ajuste de stock y el CONSUMO al iniciar
+# una orden. Esos valores solo cambian cuando alguien edita el insumo a mano.
 
 
 def registrar_apertura(session: AsyncSession, insumo: Insumos, cantidad: float) -> StockMovimiento:
@@ -39,22 +33,6 @@ def crear_reserva(insumo_id: int, cantidad: float, referencia: str, orden_id: in
         insumo_id=insumo_id,
         tipo="RESERVA",
         cantidad=cantidad,
-        orden_id=orden_id,
-        referencia=referencia,
-        fecha=datetime.now(timezone.utc),
-    )
-
-
-def crear_consumo(
-    insumo: Insumos, cantidad: float, referencia: str, orden_id: int | None = None
-) -> StockMovimiento:
-    # RESERVA no toca insumos.cantidad (compromiso, no retiro físico);
-    # CONSUMO sí — es el retiro físico real (ver design.md Decision 2).
-    insumo.cantidad = insumo.cantidad - cantidad
-    return StockMovimiento(
-        insumo_id=insumo.id,
-        tipo="CONSUMO",
-        cantidad=-cantidad,
         orden_id=orden_id,
         referencia=referencia,
         fecha=datetime.now(timezone.utc),
