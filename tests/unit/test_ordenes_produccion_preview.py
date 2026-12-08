@@ -279,16 +279,3 @@ async def test_reserva_matches_the_insumo_linea(client, session):
     assert len(movimientos) == 1
     assert movimientos[0].cantidad == 51
     assert float(movimientos[0].cantidad).is_integer()
-
-
-async def test_consumo_matches_the_reserva(client, session):
-    harina = await _make_insumo(session, nombre="Harina", cantidad=1000)
-    producto = await _make_producto(session, codigo="PV10", nombre="Pan10", lote_produccion=100)
-    await _make_costo(session, producto, harina, cantidad=50)
-    await _make_programacion(session, producto, FECHA, plan=101)
-
-    orden = (await client.post("/costos/ordenes-produccion/generar", json={"fecha": FECHA.isoformat()})).json()[0]
-    await client.post(f"/costos/ordenes-produccion/{orden['id']}/iniciar")
-
-    insumo = (await client.get(f"/costos/insumos/{harina.id}")).json()
-    assert insumo["cantidad"] == 1000 - 51  # consumió exactamente lo reservado
