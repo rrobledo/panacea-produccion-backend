@@ -140,7 +140,7 @@ async def test_full_lifecycle_iniciar_and_finalizar(client, session):
     assert iniciar.json()["estado"] == "EN_PRODUCCION"
 
     insumo_after = await client.get(f"/costos/insumos/{harina.id}")
-    assert insumo_after.json()["cantidad"] == 950  # 1000 - 50 consumido
+    assert insumo_after.json()["cantidad"] == 1000  # iniciar ya no descuenta insumos
 
     ubicacion = await client.post("/costos/ubicaciones", json={"nombre": "Depósito Central"})
     ubicacion_desperdicio = await client.post("/costos/ubicaciones", json={"nombre": "Compost"})
