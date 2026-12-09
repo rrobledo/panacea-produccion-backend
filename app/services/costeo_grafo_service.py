@@ -7,11 +7,11 @@ El costo se arma en dos capas. La primera pertenece a la masa y se comparte;
 la segunda pertenece a cada rama y no se comparte. Esa separación es la que
 hace que dos productos de la misma masa no terminen costando lo mismo:
 
-    costo_kg_masa = (Σ(cantidad × precio) + minutos de amasado × tarifa)
+    costo_kg_masa = (Σ(cantidad × precio) + minutos de amasado × costo_hora_planta)
                     ÷ cantidad buena del lote
 
     costo_rama    = masa_consumida × costo_kg_masa
-                  + minutos_directos × tarifa_centro
+                  + minutos_directos × costo_hora_planta
                   + minutos_maquina  × tarifa_maquina
 
     costo_unitario = costo_rama ÷ salida_buena_de_la_rama
@@ -22,12 +22,12 @@ from dataclasses import dataclass, field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.centro_trabajo import CentroTrabajo
 from app.models.insumos import Insumos
 from app.models.maquinaria import ProcesoOperacion
 from app.models.procesos import ROLES_SALIDA, Proceso, ProcesoLinea
 from app.models.productos import Productos
-from app.services import maquinaria_service
+from app.services import mano_obra_service, maquinaria_service
+from app.services.mano_obra_service import PENDIENTE_SIN_CONFIGURAR, ManoObraMes
 
 PROFUNDIDAD_MAXIMA = 10
 
@@ -51,11 +51,6 @@ class CostoArticulo:
     @property
     def costo_unitario(self) -> float:
         return self.costo_total / self.cantidad_buena if self.cantidad_buena else 0.0
-
-
-async def _tarifas_de_centro(session: AsyncSession) -> dict[str, float]:
-    filas = (await session.execute(select(CentroTrabajo.nombre, CentroTrabajo.tarifa_hora))).all()
-    return {nombre: float(tarifa or 0) for nombre, tarifa in filas}
 
 
 async def _minutos_de_maquina(session: AsyncSession, proceso: Proceso, cantidad: float) -> float:
@@ -92,9 +87,19 @@ async def _minutos_operario(session: AsyncSession, proceso: Proceso, cantidad: f
 
 
 async def costo_de_articulo(
-    session: AsyncSession, articulo_id: int, _profundidad: int = 0
+    session: AsyncSession,
+    articulo_id: int,
+    _profundidad: int = 0,
+    mano_obra: ManoObraMes | None = None,
 ) -> CostoArticulo:
-    """Costo por unidad de un artículo producido, recorriendo el grafo hacia atrás."""
+    """Costo por unidad de un artículo producido, recorriendo el grafo hacia atrás.
+
+    La mano de obra se valúa con el costo por hora de la planta del mes
+    (mano-obra-configurable), resuelto una vez en la llamada raíz y propagado
+    en la recursión.
+    """
+    if mano_obra is None:
+        mano_obra = await mano_obra_service.resolver(session)
     producto = (
         await session.execute(select(Productos).where(Productos.id == articulo_id))
     ).scalars().first()
@@ -124,8 +129,9 @@ async def costo_de_articulo(
         return costo
     proceso, salida = fila
 
-    tarifas = await _tarifas_de_centro(session)
-    tarifa_centro = tarifas.get(proceso.responsable, 0)
+    costo_hora = mano_obra.costo_hora
+    if _profundidad == 0 and not mano_obra.configurado:
+        costo.pendientes.append(PENDIENTE_SIN_CONFIGURAR)
 
     insumo_ids = [linea.insumo_id for linea in proceso.lineas if linea.rol == "ENTRADA" and linea.insumo_id]
     # Precio por unidad de medida (precio / presentación), nunca el de la
@@ -157,7 +163,7 @@ async def costo_de_articulo(
             # Un semielaborado: su costo entra ya calculado, no se aplana a
             # insumos. Es lo que hace que cambiar el precio de la harina
             # recostee solo todo lo que consume esa masa.
-            interno = await costo_de_articulo(session, linea.producto_id, _profundidad + 1)
+            interno = await costo_de_articulo(session, linea.producto_id, _profundidad + 1, mano_obra)
             importe = interno.costo_unitario * linea.cantidad
             costo.costo_insumos += importe
             costo.pendientes.extend(interno.pendientes)
@@ -167,10 +173,10 @@ async def costo_de_articulo(
                     "cantidad": linea.cantidad, "importe": round(importe, 2),
                 }
             )
-        costo.costo_mano_obra += (linea.minutos_directos or 0) / 60 * tarifa_centro
+        costo.costo_mano_obra += (linea.minutos_directos or 0) / 60 * costo_hora
 
     minutos_operario = await _minutos_operario(session, proceso, proceso.lote_referencia)
-    costo.costo_mano_obra += minutos_operario / 60 * tarifa_centro
+    costo.costo_mano_obra += minutos_operario / 60 * costo_hora
     costo.costo_maquina = await _minutos_de_maquina(session, proceso, proceso.lote_referencia)
 
     # ── Reparto del costo conjunto (design.md D7) ──────────────────────────
@@ -225,4 +231,5 @@ async def costo_de_todos(session: AsyncSession) -> list[CostoArticulo]:
             ).order_by(Productos.nombre)
         )
     ).scalars().all()
-    return [await costo_de_articulo(session, p.id) for p in productos]
+    mano_obra = await mano_obra_service.resolver(session)
+    return [await costo_de_articulo(session, p.id, mano_obra=mano_obra) for p in productos]

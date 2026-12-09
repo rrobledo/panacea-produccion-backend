@@ -12,16 +12,23 @@ from app.schemas.costeo_grafo import (
     CostoArticuloRead,
     DesvioMermaRead,
 )
-from app.services import costeo_grafo_service, desvio_merma_service
+from app.services import costeo_grafo_service, desvio_merma_service, mano_obra_service
 
 router = APIRouter(tags=["costeo-grafo"])
 
 
 @router.get("/centros-trabajo", response_model=list[CentroTrabajoRead])
 async def list_centros(session: AsyncSession = Depends(get_session)):
-    return list(
-        (await session.execute(select(CentroTrabajo).order_by(CentroTrabajo.nombre))).scalars().all()
-    )
+    centros = (await session.execute(select(CentroTrabajo).order_by(CentroTrabajo.nombre))).scalars().all()
+    costo_hora = (await mano_obra_service.resolver(session)).costo_hora
+    return [_leer_centro(c, costo_hora) for c in centros]
+
+
+def _leer_centro(centro: CentroTrabajo, costo_hora: float) -> CentroTrabajoRead:
+    """La tarifa es el costo por hora de la planta, no la columna (mano-obra-configurable D4)."""
+    leido = CentroTrabajoRead.model_validate(centro)
+    leido.tarifa_hora = round(costo_hora, 2)
+    return leido
 
 
 @router.post("/centros-trabajo", response_model=CentroTrabajoRead, status_code=status.HTTP_201_CREATED)
@@ -38,7 +45,7 @@ async def create_centro(payload: CentroTrabajoWrite, session: AsyncSession = Dep
     session.add(centro)
     await session.commit()
     await session.refresh(centro)
-    return centro
+    return _leer_centro(centro, (await mano_obra_service.resolver(session)).costo_hora)
 
 
 @router.put("/centros-trabajo/{centro_id}", response_model=CentroTrabajoRead)
@@ -54,7 +61,7 @@ async def update_centro(
         setattr(centro, campo, valor)
     await session.commit()
     await session.refresh(centro)
-    return centro
+    return _leer_centro(centro, (await mano_obra_service.resolver(session)).costo_hora)
 
 
 @router.get("/costeo-grafo", response_model=list[CostoArticuloRead])

@@ -16,6 +16,7 @@ from app.models.procesos import Proceso, ProcesoLinea
 from app.models.productos import Productos
 from app.models.ubicacion import Ubicacion
 from app.services import costeo_grafo_service
+from tests.unit.mano_obra_helpers import configurar_mano_obra
 
 FECHA = date(2026, 8, 25)
 
@@ -48,8 +49,15 @@ async def _make_insumo(session, **overrides):
 
 
 async def _make_centro(session, nombre="Panaderia", tarifa=4500):
-    centro = CentroTrabajo(nombre=nombre, tarifa_hora=tarifa, horas_turno=6, habilitado=True)
+    """Centro de trabajo y mano de obra del mes con costo por hora = `tarifa`.
+
+    La tarifa del centro ya no interviene (mano-obra-configurable): una persona
+    con 100 horas y un sueldo de 100 × tarifa, sin cargas, da esa tarifa.
+    """
+    centro = CentroTrabajo(nombre=nombre, horas_turno=6, habilitado=True)
     session.add(centro)
+    if tarifa:
+        await configurar_mano_obra(session, costo_hora=tarifa)
     await session.commit()
     return centro
 
@@ -260,9 +268,10 @@ async def test_el_desvio_compara_la_merma_real_contra_la_declarada(client, sessi
 # ── 7.1 · centro de trabajo ─────────────────────────────────────────────────
 
 async def test_alta_y_edicion_de_centro_de_trabajo(client, session):
+    await configurar_mano_obra(session, costo_hora=4500)
     creado = await client.post(
         "/costos/centros-trabajo",
-        json={"nombre": "Panaderia", "tarifa_hora": 4500, "horas_turno": 6, "habilitado": True},
+        json={"nombre": "Panaderia", "tarifa_hora": 1, "horas_turno": 6, "habilitado": True},
     )
     assert creado.status_code == 201
 
@@ -271,7 +280,12 @@ async def test_alta_y_edicion_de_centro_de_trabajo(client, session):
         json={"nombre": "Panaderia", "tarifa_hora": 5000, "horas_turno": 8, "habilitado": True},
     )
     assert editado.status_code == 200
-    assert editado.json()["tarifa_hora"] == 5000
+    # La tarifa enviada se ignora: es el costo por hora de la planta.
+    assert editado.json()["tarifa_hora"] == 4500
+    assert editado.json()["horas_turno"] == 8
+
+    listado = (await client.get("/costos/centros-trabajo")).json()
+    assert [c["tarifa_hora"] for c in listado] == [4500]
 
 
 async def test_centro_repetido_es_rechazado(client, session):

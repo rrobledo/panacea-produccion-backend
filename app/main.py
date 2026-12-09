@@ -12,6 +12,7 @@ from app.config import get_settings
 from app.routers import (
     clientes,
     compras,
+    configuracion_costos,
     costeo,
     crm_campanas,
     crm_club_socios,
@@ -107,6 +108,7 @@ app.include_router(referencias_articulos.router, prefix="/costos")
 app.include_router(maquinaria.router, prefix="/costos")
 app.include_router(costeo_grafo.router, prefix="/costos")
 app.include_router(costeo.router, prefix="/costos")
+app.include_router(configuracion_costos.router, prefix="/costos")
 app.include_router(misc.router, prefix="/costos")
 app.include_router(clientes.router, prefix="/costos")
 app.include_router(pedidos.router, prefix="/costos")

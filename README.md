@@ -164,6 +164,37 @@ the purchase line it came from. Rows are never overwritten.
 
 `GET /costos/insumos` adds `precio_propuesto_pendiente` per insumo.
 
+## Mano de obra configurable (`mano-obra-configurable`, migration `0037`)
+
+Labour cost no longer comes from constants in the code (`SUELDO_BRUTO`,
+`ALICUOTA_ART`) or from the rate typed into each work centre. It is one hourly
+cost for the whole plant, per month, computed from values edited in
+**Configuración de costos → Mano de obra**:
+
+```
+costo_empresa_persona = sueldo_bruto_promedio × (1 + (pct_cargas + pct_sac + pct_vacaciones) / 100)
+costo_hora            = costo_empresa_persona × personas con horas > 0 ÷ Σ horas productivas
+```
+
+- Tables: `costos_mano_obra_periodo` (one row per month, `periodo` = first day),
+  `costos_personal` (direct staff; deactivate, never delete) and
+  `costos_personal_horas` (hours per person per month).
+- A month without a row copies the latest earlier month (flagged `copiado`); an
+  active person without hours copies their latest earlier hours. With no data
+  at all the defaults are contributions 28.82 % (`calcular_liquidacion` with
+  ART 5 %), SAC 8.33 %, vacations 0 % and salary 0.
+- Without salary or hours the month is **not configured**: labour costs 0 and
+  every cost response lists `"Mano de obra sin configurar"` in its pending items.
+- Classic engine: `tiempo_produccion` (hours per batch) × `costo_hora`. Process
+  engine: operator minutes ÷ 60 × `costo_hora`.
+- `GET /costos/centros-trabajo` returns `tarifa_hora` = the plant hourly cost of
+  the current month; `tarifa_hora` sent on POST/PUT is ignored.
+- API: `GET|PUT /costos/configuracion/mano-obra?periodo=YYYY-MM`,
+  `POST /costos/configuracion/mano-obra/personal`,
+  `PUT /costos/configuracion/mano-obra/personal/{id}`.
+
+Load the current month right after deploying: until then labour costs 0.
+
 ## Compras / Tesorería / Órdenes de Compra (redesign-cuenta-corriente-proveedor)
 
 Normalized replacement for the old flat `costos_cuentacorrienteproveedor`

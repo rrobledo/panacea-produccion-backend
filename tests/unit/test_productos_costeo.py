@@ -136,7 +136,8 @@ async def test_costos_materia_prima_matches_known_reference_calculation(client, 
     # Fixture chosen to reproduce a hand-computed reference calculation
     # (see costeo_service.py's ported constants: TOTAL_HORAS_FABRICA_MENSUAL
     # = 8*44*4 = 1408, COSTO_TOTAL_FABRICA = 15_000_000,
-    # COSTO_FABRICA = 4_800_000, SUELDO_BRUTO = 1_000_000, ALICUOTA_ART = 5).
+    # COSTO_FABRICA = 4_800_000). La mano de obra sale de la configuración
+    # mensual (mano-obra-configurable) y no interviene en este cálculo.
     producto = await _make_producto(
         session,
         nombre="Pan Frances",
@@ -258,7 +259,8 @@ async def test_costo_mp_usa_el_precio_unitario(client, session):
 
     assert body["detalle_costo"][0]["costo_individual"] == 10800
     assert body["costo_lote_mp"] == 10800
-    assert body["pendientes_costeo"] == []
+    # Sin pendientes de materia prima; solo el aviso de mano de obra.
+    assert body["pendientes_costeo"] == ["Mano de obra sin configurar"]
 
 
 async def test_costo_mp_no_depende_del_stock(client, session):

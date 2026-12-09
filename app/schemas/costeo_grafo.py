@@ -5,19 +5,21 @@ from pydantic import BaseModel, ConfigDict
 
 class CentroTrabajoBase(BaseModel):
     nombre: str
-    tarifa_hora: float = 0
     horas_turno: float = 6
     habilitado: bool = True
 
 
 class CentroTrabajoWrite(CentroTrabajoBase):
-    pass
+    """`tarifa_hora` ya no se carga: si llega, se ignora (mano-obra-configurable D4)."""
 
 
 class CentroTrabajoRead(CentroTrabajoBase):
     model_config = ConfigDict(from_attributes=True)
 
     id: int
+    # Costo por hora de la planta del mes en curso, igual para todos los
+    # centros; de solo lectura.
+    tarifa_hora: float = 0
 
 
 class CostoDetalleRead(BaseModel):
