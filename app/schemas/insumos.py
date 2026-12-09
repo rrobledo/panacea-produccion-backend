@@ -1,3 +1,5 @@
+from datetime import date, datetime
+
 from pydantic import BaseModel, ConfigDict, Field
 
 
@@ -35,9 +37,11 @@ class InsumoRead(InsumoBase):
     precio_unitario: float | None = None
     comprometido: float = 0
     disponible: float = 0
+    # Tiene una propuesta de precio desde compras sin resolver.
+    precio_propuesto_pendiente: bool = False
 
     @classmethod
-    def from_orm_row(cls, row, comprometido: float = 0) -> "InsumoRead":
+    def from_orm_row(cls, row, comprometido: float = 0, precio_propuesto_pendiente: bool = False) -> "InsumoRead":
         return cls(
             id=row.id,
             nombre=row.nombre,
@@ -48,4 +52,43 @@ class InsumoRead(InsumoBase):
             precio_unitario=row.precio_unitario,
             comprometido=comprometido,
             disponible=row.cantidad - comprometido,
+            precio_propuesto_pendiente=precio_propuesto_pendiente,
         )
+
+
+# ── historico-precios-insumos ───────────────────────────────────────────────
+
+class InsumoPrecioRead(BaseModel):
+    id: int
+    insumo_id: int
+    precio: float
+    presentacion_cantidad: float | None = None
+    precio_unitario: float | None = None
+    vigente_desde: date
+    origen: str
+    estado: str
+    usuario: str | None = None
+    creado_en: datetime
+    resuelto_en: datetime | None = None
+    compra_id: int | None = None
+    compra_numero: str | None = None
+    compra_fecha: date | None = None
+    proveedor: str | None = None
+
+
+class PrecioPropuestoRead(InsumoPrecioRead):
+    insumo_nombre: str
+    unidad_medida: str
+    precio_actual: float | None = None
+    presentacion_actual: float | None = None
+    precio_unitario_actual: float | None = None
+    # Variación del precio unitario propuesto contra el vigente, en %.
+    variacion_pct: float | None = None
+
+
+class AprobarPrecio(BaseModel):
+    """Correcciones opcionales al aprobar; lo que no viene queda como se propuso."""
+
+    precio: float | None = Field(default=None, ge=0)
+    presentacion_cantidad: float | None = Field(default=None, gt=0)
+    vigente_desde: date | None = None

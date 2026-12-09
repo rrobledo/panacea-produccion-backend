@@ -23,6 +23,7 @@ TRUNCATE_TABLES = [
     "ordenes_produccion_producto_linea",
     "ordenes_produccion",
     "stock_movimientos",
+    "costos_insumo_precio",
     "ubicaciones_ubicacion",
     "ordenes_produccion_operacion",
     "procesos_proceso_operacion",

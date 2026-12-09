@@ -1,6 +1,10 @@
-from fastapi import HTTPException, status
+from fastapi import Depends, Header, HTTPException, status
+from jose import JWTError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth import passport
+from app.auth.utils import decode_token
+from app.deps import get_session
 from app.models.user import User
 
 
@@ -26,3 +30,22 @@ def require_authenticated():
         return current_user
 
     return check
+
+
+async def usuario_opcional(
+    authorization: str | None = Header(default=None),
+    session: AsyncSession = Depends(get_session),
+) -> User | None:
+    """El usuario del `Authorization: Bearer` si es válido; si no, None.
+
+    Para registrar quién hizo un cambio en rutas que hoy no exigen login
+    (`/costos`). Un token ausente, vencido o inválido no da 401: solo deja el
+    cambio sin usuario (historico-precios-insumos, design.md D4).
+    """
+    if not authorization or not authorization.lower().startswith("bearer "):
+        return None
+    try:
+        payload = decode_token(authorization[7:].strip())
+        return await session.get(User, int(payload["sub"]))
+    except (JWTError, KeyError, ValueError, TypeError):
+        return None

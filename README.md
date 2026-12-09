@@ -132,6 +132,38 @@ uvicorn app.main:app --reload --port 8000
 | `precio_unitario` | Read-only: `precio / presentacion_cantidad`, or `null` without a presentation. Every cost calculation uses this |
 | `cantidad` | Stock only. Edited by hand; no cost calculation reads it |
 
+`precio` is **without IVA** (the net price on the purchase invoice).
+
+### Price history and proposals (`historico-precios-insumos`, migration `0036`)
+
+Every price an insumo has had is a row in `costos_insumo_precio`, with
+`vigente_desde`, `origen` (`MANUAL` / `COMPRA`), `estado` (`PROPUESTO` /
+`APROBADO` / `RECHAZADO`), the user when the request carried a valid
+`Authorization: Bearer` token (optional: `/costos` does not require login), and
+the purchase line it came from. Rows are never overwritten.
+
+- The price in force on a date is the `APROBADO` row with the latest
+  `vigente_desde` on or before it (ties: highest `id`). `costos_insumos.precio`
+  and `presentacion_cantidad` are kept as a copy of the price in force today,
+  so costing keeps reading the insumo.
+- `POST` an insumo, or `PUT` a new `precio`/`presentacion_cantidad`, records an
+  approved `MANUAL` row dated today. Changing only `cantidad` records nothing.
+- A purchase (`POST /costos/compras`, `POST /costos/compras/{id}/detalle`) never
+  changes a price. Each insumo line whose net price per unit (`importe_neto /
+  cantidad`, without IVA, after discount) differs from the price in force on
+  the purchase date creates a `PROPUESTO` row dated the purchase date. Only the
+  newest pending proposal per insumo stays pending. Deleting the purchase
+  deletes its pending proposals; resolved rows stay, unlinked.
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /costos/insumos/{id}/precios` | History, newest `vigente_desde` first, with purchase, proveedor and user |
+| `GET /costos/insumos/precios-propuestos` | Pending proposals with current and proposed unit price and `variacion_pct` |
+| `POST /costos/insumos/precios/{id}/aprobar` | Approve; optional body `{precio, presentacion_cantidad, vigente_desde}` to correct it. 409 if not pending, 400 without presentación or with a future date |
+| `POST /costos/insumos/precios/{id}/rechazar` | Reject; the insumo's price does not change. 409 if not pending |
+
+`GET /costos/insumos` adds `precio_propuesto_pendiente` per insumo.
+
 ## Compras / Tesorería / Órdenes de Compra (redesign-cuenta-corriente-proveedor)
 
 Normalized replacement for the old flat `costos_cuentacorrienteproveedor`

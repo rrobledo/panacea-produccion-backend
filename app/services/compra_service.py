@@ -10,7 +10,7 @@ from app.models.insumos import Insumos
 from app.models.item_gasto import ItemGasto
 from app.models.proveedor import Proveedor
 from app.schemas.compra import CompraCreate, CompraDetalleCreate, CompraImpuestoCreate, CompraUpdate
-from app.services import movimiento_cc_service, orden_compra_service
+from app.services import insumo_precio_service, movimiento_cc_service, orden_compra_service
 
 IVA_TIPOS = {"IVA_21", "IVA_10_5", "IVA_27"}
 RETENCION_TIPOS = {"RETENCION_IVA", "RETENCION_GANANCIAS", "RETENCION_SUSS"}
@@ -147,6 +147,9 @@ async def create_compra(session: AsyncSession, payload: CompraCreate) -> Compra:
     if payload.orden_compra_id is not None:
         await orden_compra_service.register_reception(session, payload.orden_compra_id, detalle_rows)
 
+    # Propone el precio de los insumos; nunca lo cambia (historico-precios-insumos D5).
+    await insumo_precio_service.proponer_desde_compra(session, compra, detalle_rows)
+
     await session.commit()
     return await get_compra(session, compra.id, with_detail=True)
 
@@ -162,6 +165,8 @@ async def update_compra(session: AsyncSession, compra_id: int, payload: CompraUp
 
 async def delete_compra(session: AsyncSession, compra_id: int) -> None:
     compra = await get_compra(session, compra_id)
+    # Las pendientes se van con la compra; las resueltas quedan sin vínculo (D6).
+    await insumo_precio_service.borrar_propuestas_de_compra(session, compra_id)
     await session.delete(compra)
     await session.commit()
 
@@ -223,6 +228,7 @@ async def add_detalle(session: AsyncSession, compra_id: int, items: list[CompraD
     await session.flush()
     totals = _compute_totals(list(compra.detalle) + new_rows, list(compra.impuestos_detalle))
     _apply_totals(compra, totals)
+    await insumo_precio_service.proponer_desde_compra(session, compra, new_rows)
     await session.commit()
     return await get_compra(session, compra_id, with_detail=True)
 
