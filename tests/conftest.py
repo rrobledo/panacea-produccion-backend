@@ -31,6 +31,7 @@ TRUNCATE_TABLES = [
     "costos_cif_item",
     "costos_bien",
     "costos_parametros_periodo",
+    "costos_porcentaje_override",
     "ubicaciones_ubicacion",
     "ordenes_produccion_operacion",
     "procesos_proceso_operacion",

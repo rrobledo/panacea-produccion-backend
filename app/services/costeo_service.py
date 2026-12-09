@@ -6,8 +6,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
 from app.models.productos import Costos, Productos
-from app.services import cif_service, mano_obra_service
+from app.services import cif_service, mano_obra_service, precio_sugerido_service
 from app.services.cif_service import CifMes
+from app.services.precio_sugerido_service import ParametrosMes
+
+CATEGORIA_EMPAQUE = "EMPAQUE"
 from app.services.mano_obra_service import ManoObraMes
 
 # Ningún valor de fábrica sale de constantes: la mano de obra viene de
@@ -46,8 +49,9 @@ async def get_cost_by_product(
     precio_actual: float | None = None,
     mano_obra: ManoObraMes | None = None,
     cif: CifMes | None = None,
+    parametros: ParametrosMes | None = None,
 ) -> dict:
-    """`mano_obra` y `cif`: el mes ya resuelto, para no consultarlo por cada producto."""
+    """`mano_obra`, `cif` y `parametros`: el mes ya resuelto, para no consultarlo por cada producto."""
     prod = await session.get(Productos, producto_id)
     if prod is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Producto not found")
@@ -67,6 +71,10 @@ async def get_cost_by_product(
         for d in cost_detail
         if d.insumo.precio_unitario is None
     ]
+    # El empaque suma al costo en un renglón aparte y sin merma general
+    # (costo-fabrica-y-precios-sugeridos D3).
+    sum_empaque = sum(i for d, i in zip(cost_detail, importes) if d.insumo.categoria == CATEGORIA_EMPAQUE)
+    sum_mp = sum(importes) - sum_empaque
     sum_cost = sum(importes)
     # Solo para no dividir por cero en los márgenes de abajo; el detalle usa
     # los importes reales.
@@ -74,47 +82,45 @@ async def get_cost_by_product(
         sum_cost = 1
 
     precio_sugerido = round(sum_cost / lote_produccion * ((utilidad / 100) + 1), 2)
-    costo_unitario_mp = round(sum_cost / lote_produccion, 2)
     margen_utilidad = round(((precio_actual / sum_cost * lote_produccion) - 1) * 100, 2)
 
     if mano_obra is None:
         mano_obra = await mano_obra_service.resolver(session)
     if cif is None:
         cif = await cif_service.resolver(session, mano_obra=mano_obra)
+    if parametros is None:
+        parametros = await precio_sugerido_service.parametros(session)
     pendientes_config = []
     if not mano_obra.configurado:
         pendientes_config.append(mano_obra_service.PENDIENTE_SIN_CONFIGURAR)
     if not cif.configurado:
         pendientes_config.append(cif_service.PENDIENTE_SIN_CONFIGURAR)
 
-    # Cuántos lotes entran en las horas normales del mes, y la utilidad del
-    # mes después de cubrir los costos de fábrica y la depreciación.
-    lotes_mensuales = (
-        int(cif.horas_normales / prod.tiempo_produccion) if prod.tiempo_produccion and cif.horas_normales else 0
-    )
-    venta_estimada_mensual = round(lote_produccion * lotes_mensuales * precio_actual, 2)
-    costo_estimado_mensual = round(lote_produccion * lotes_mensuales * costo_unitario_mp, 2)
-    prod_utilidad_mensual = round(venta_estimada_mensual - costo_estimado_mensual, 2)
-    total_utilidad_mensual = round(prod_utilidad_mensual - cif.total, 2)
-    base_mensual = costo_estimado_mensual + cif.total
-    utilidad_mensual = round(((venta_estimada_mensual / base_mensual) - 1) * 100, 2) if base_mensual else 0
-
+    # Todo por unidad; los importes del lote se derivan al final.
     # tiempo_produccion son horas de mano de obra por lote: valen la mano de
     # obra y absorben los costos de fábrica (CIF) a la tasa del mes.
     horas_mo_lote = prod.tiempo_produccion
-    costo_mo = horas_mo_lote * mano_obra.costo_hora
-    costo_fab = horas_mo_lote * cif.tasa_hora
+    u_mp = sum_mp / lote_produccion
+    u_empaque = sum_empaque / lote_produccion
+    u_mo = horas_mo_lote * mano_obra.costo_hora / lote_produccion
+    u_fab = horas_mo_lote * cif.tasa_hora / lote_produccion
 
+    total_insumos = sum(importes)
     detalle_costo = [
-        {"insumo_nombre": d.insumo.nombre, **_gen_costo_detalle(importe, d.cantidad, cantidad_lotes, sum(importes))}
+        {
+            "insumo_nombre": d.insumo.nombre,
+            "categoria": d.insumo.categoria or "MATERIA_PRIMA",
+            **_gen_costo_detalle(importe, d.cantidad, cantidad_lotes, total_insumos),
+        }
         for d, importe in zip(cost_detail, importes)
     ]
     detalle_costo.sort(key=lambda x: x["porcentaje_del_total"], reverse=True)
+    detalle_procesos = None
 
-    # F6 de masa-procesos-y-maquinaria: con el motor del grafo activo, las tres
-    # capas del costo salen del grafo en vez de aplanar todo a insumos, y el
-    # semielaborado entra ya calculado. El cálculo viejo queda intacto detrás
-    # del mismo flag que el motor de órdenes, para poder volver sin desplegar.
+    # F6 de masa-procesos-y-maquinaria: con el motor del grafo activo, las
+    # capas del costo salen del grafo en vez de aplanar todo a insumos. El
+    # cálculo viejo queda intacto detrás del mismo flag que el motor de
+    # órdenes, para poder volver sin desplegar.
     capas = None
     grafo_ok = False
     bloqueantes: list[str] = []
@@ -127,28 +133,63 @@ async def get_cost_by_product(
         # Mano de obra o CIF sin configurar no invalidan el grafo: se costean
         # en 0 y se avisa igual que en el cálculo clásico.
         bloqueantes = [p for p in capas.pendientes if p not in PENDIENTES_DE_CONFIGURACION]
-        grafo_ok = not bloqueantes and capas.cantidad_buena
+        grafo_ok = bool(not bloqueantes and capas.cantidad_buena)
         if grafo_ok:
-            costo_unitario_mp = round(capas.costo_insumos / capas.cantidad_buena, 2)
-            costo_mo = capas.costo_mano_obra
-            costo_fab = capas.costo_cif
-            horas_mo_lote = round(capas.minutos_mano_obra / 60, 4)
+            cb = capas.cantidad_buena
+            empaque = sum(f["importe"] for f in capas.insumos.values() if f["categoria"] == CATEGORIA_EMPAQUE)
+            u_empaque = empaque / cb
+            u_mp = (sum(f["importe"] for f in capas.insumos.values()) - empaque) / cb
+            # La mano de obra y el CIF de los semielaborados también son mano
+            # de obra y CIF del producto, no materia prima.
+            u_mo = (capas.costo_mano_obra + capas.mano_obra_anidada) / cb
+            u_fab = (capas.costo_cif + capas.cif_anidado) / cb
+            horas_mo_lote = round(capas.minutos_mano_obra / 60 / cb * lote_produccion, 4)
+            total = (u_mp + u_empaque) * lote_produccion
+            # Cada insumo puro, aunque esté dentro de una masa (D4), por lote.
             detalle_costo = [
                 {
-                    "insumo_nombre": d["nombre"],
-                    "cantidad": d["cantidad"],
-                    "costo_individual": d["importe"],
-                    "porcentaje_del_total": (
-                        round(d["importe"] / capas.costo_total * 100, 2) if capas.costo_total else 0
-                    ),
-                    "tipo": d["tipo"],
+                    "insumo_nombre": f["nombre"],
+                    "categoria": f["categoria"],
+                    "cantidad": round(f["cantidad"] / cb * lote_produccion, 4),
+                    "costo_individual": round(f["importe"] / cb * lote_produccion, 2),
+                    "porcentaje_del_total": round(f["importe"] / cb * lote_produccion / total * 100, 2) if total else 0,
                 }
-                for d in capas.detalle
+                for f in capas.insumos.values()
             ]
             detalle_costo.sort(key=lambda x: x["porcentaje_del_total"], reverse=True)
+            detalle_procesos = capas.detalle
 
-    return {
+    # ── Costo de fábrica y precios (costo-fabrica-y-precios-sugeridos D3) ──
+    u_merma = u_mp * parametros.pct_merma_general / 100
+    u_fabrica = u_mp + u_merma + u_empaque + u_mo + u_fab
+    pct_fabrica, pct_locales = parametros.porcentajes_de(prod)
+    precios = parametros.precios(u_fabrica, pct_fabrica, pct_locales)
+    if not parametros.configurado:
+        pendientes_config.append(precio_sugerido_service.PENDIENTE_SIN_CONFIGURAR)
+
+    costo_unitario_mp = round(u_mp, 2)
+    u_insumos = u_mp + u_empaque
+
+    # Cuántos lotes entran en las horas normales del mes, y la utilidad del
+    # mes después de cubrir los costos de fábrica y la depreciación.
+    lotes_mensuales = (
+        int(cif.horas_normales / prod.tiempo_produccion) if prod.tiempo_produccion and cif.horas_normales else 0
+    )
+    venta_estimada_mensual = round(lote_produccion * lotes_mensuales * precio_actual, 2)
+    costo_estimado_mensual = round(lote_produccion * lotes_mensuales * u_insumos, 2)
+    prod_utilidad_mensual = round(venta_estimada_mensual - costo_estimado_mensual, 2)
+    total_utilidad_mensual = round(prod_utilidad_mensual - cif.total, 2)
+    base_mensual = costo_estimado_mensual + cif.total
+    utilidad_mensual = round(((venta_estimada_mensual / base_mensual) - 1) * 100, 2) if base_mensual else 0
+
+    if capas is not None and grafo_ok:
+        pendientes = [p for p in capas.pendientes if p not in PENDIENTES_DE_CONFIGURACION] + pendientes_config
+    else:
+        pendientes = pendientes_mp + bloqueantes + pendientes_config
+
+    resultado = {
         "producto_nombre": prod.nombre,
+        "categoria": prod.categoria,
         "lote_produccion": lote_produccion,
         "tiempo_produccion": prod.tiempo_produccion,
         # Horas de mano de obra del lote y tasa CIF del mes con la que se
@@ -156,25 +197,30 @@ async def get_cost_by_product(
         "horas_mo_lote": horas_mo_lote,
         "tasa_cif_hora": round(cif.tasa_hora, 2),
         "costeo_por_capas": bool(capas is not None and grafo_ok),
-        # Si el grafo costeó, sus pendientes son los que valen; si no, se suman
-        # los del cálculo clásico (insumos sin presentación) a los del grafo.
-        "pendientes_costeo": (
-            capas.pendientes
-            if capas is not None and grafo_ok
-            else pendientes_mp + (bloqueantes if capas else []) + pendientes_config
-        ),
+        "pendientes_costeo": pendientes,
         "utilidad": utilidad,
         "precio_actual": precio_actual,
         "precio_sugerido": round(precio_sugerido, 2),
+        # Por unidad, sin IVA. `costo_unitario_mp` es solo materia prima.
         "costo_unitario_mp": costo_unitario_mp,
-        "costo_unitario_mo": round(costo_mo / lote_produccion, 2),
-        "costo_unitario_fab": round(costo_fab / lote_produccion, 2),
-        "costo_lote_mp": round(costo_unitario_mp * lote_produccion, 2),
-        "costo_lote_mo": round(costo_mo, 2),
-        "costo_lote_fab": round(costo_fab, 2),
+        "costo_unitario_empaque": round(u_empaque, 2),
+        "costo_unitario_merma": round(u_merma, 2),
+        "costo_unitario_mo": round(u_mo, 2),
+        "costo_unitario_fab": round(u_fab, 2),
+        "costo_unitario_fabrica": round(u_fabrica, 2),
+        "pct_merma_general": parametros.pct_merma_general,
+        "pct_fabrica": pct_fabrica,
+        "pct_locales": pct_locales,
+        "pct_iva": parametros.pct_iva,
+        **precios,
+        "costo_lote_mp": round(u_mp * lote_produccion, 2),
+        "costo_lote_empaque": round(u_empaque * lote_produccion, 2),
+        "costo_lote_mo": round(u_mo * lote_produccion, 2),
+        "costo_lote_fab": round(u_fab * lote_produccion, 2),
+        "costo_lote_fabrica": round(u_fabrica * lote_produccion, 2),
         "venta_estimada_lote": round(precio_actual * lote_produccion, 2),
         "margen_utilidad": margen_utilidad,
-        "utilidad_del_lote": round((precio_actual * lote_produccion) - (costo_unitario_mp * lote_produccion), 2),
+        "utilidad_del_lote": round((precio_actual - u_insumos) * lote_produccion, 2),
         "venta_estimada_mensual": venta_estimada_mensual,
         "costo_estimado_mensual": costo_estimado_mensual,
         "prod_utilidad_mensual": prod_utilidad_mensual,
@@ -183,6 +229,10 @@ async def get_cost_by_product(
         "lotes_mensuales": lotes_mensuales,
         "detalle_costo": detalle_costo,
     }
+    if detalle_procesos is not None:
+        # El detalle por línea del proceso (con el semielaborado como renglón).
+        resultado["detalle_procesos"] = detalle_procesos
+    return resultado
 
 
 async def get_all_cost(
@@ -196,13 +246,15 @@ async def get_all_cost(
     productos = result.scalars().all()
     mano_obra = await mano_obra_service.resolver(session)
     cif = await cif_service.resolver(session, mano_obra=mano_obra)
+    parametros = await precio_sugerido_service.parametros(session)
 
     summaries = []
     for producto in productos:
         if producto.lote_produccion <= 1:
             continue
         cost = await get_cost_by_product(
-            session, producto.id, cantidad_lotes, lote_produccion, utilidad, precio_actual, mano_obra=mano_obra, cif=cif
+            session, producto.id, cantidad_lotes, lote_produccion, utilidad, precio_actual,
+            mano_obra=mano_obra, cif=cif, parametros=parametros,
         )
         cost.pop("detalle_costo")
         summaries.append({"producto_id": producto.id, **cost})
@@ -287,9 +339,12 @@ async def get_precio_productos(session: AsyncSession, mes: int | None = None) ->
     data = [dict(row) for row in result.mappings().all()]
     mano_obra = await mano_obra_service.resolver(session)
     cif = await cif_service.resolver(session, mano_obra=mano_obra)
+    parametros = await precio_sugerido_service.parametros(session)
 
     for prod in data:
-        cost = await get_cost_by_product(session, prod["producto_id"], mano_obra=mano_obra, cif=cif)
+        cost = await get_cost_by_product(
+            session, prod["producto_id"], mano_obra=mano_obra, cif=cif, parametros=parametros
+        )
         prod["costo_unitario_mp"] = cost["costo_unitario_mp"]
         prod["costo_unitario_mo"] = cost["costo_unitario_mo"]
         # Un solo costo de fábrica: el CIF absorbido por horas de mano de obra
@@ -297,8 +352,11 @@ async def get_precio_productos(session: AsyncSession, mes: int | None = None) ->
         prod["costo_unitario_fab_new"] = cost["costo_unitario_fab"]
         prod["costo_unitario_fab"] = cost["costo_unitario_fab"]
         prod["costo_total"] = prod["costo_unitario_mp"] + prod["costo_unitario_fab"]
-        prod["costo_total_new"] = round(prod["costo_unitario_mp"] + prod["costo_unitario_mo"] + prod["costo_unitario_fab_new"], 2)
-        prod["precio_sugerido"] = round(prod["costo_total_new"] / 0.70, 2) if prod["costo_total_new"] > 0 else 0.00
+        # Costo de fábrica completo (con empaque y merma) y precios con los
+        # porcentajes configurados, en lugar de ÷ 0,70 y ÷ 0,60
+        # (costo-fabrica-y-precios-sugeridos D5).
+        prod["costo_total_new"] = cost["costo_unitario_fabrica"]
+        prod["precio_sugerido"] = cost["precio_fabrica"]
 
         if prod["precio_va"] and prod["costo_total"] > 0:
             prod["porcentaje_va"] = round(((prod["precio_va"] / prod["costo_total"]) - 1) * 100, 2)
@@ -316,7 +374,7 @@ async def get_precio_productos(session: AsyncSession, mes: int | None = None) ->
             prod["porcentaje_cp"] = None
             prod["ganancia_cp"] = 0
 
-        if prod["precio_sugerido"] and prod["costo_total"] > 0:
+        if prod["precio_sugerido"] and prod["costo_total_new"] > 0:
             prod["porcentaje_sugerido"] = round(((prod["precio_sugerido"] / prod["costo_total_new"]) - 1) * 100, 2)
             prod["ganancia_sugerido"] = round(prod["precio_sugerido"] - prod["costo_total_new"], 2) or 0
         else:
@@ -326,7 +384,7 @@ async def get_precio_productos(session: AsyncSession, mes: int | None = None) ->
 
         prod["ganancia_fab"] = round(prod.get("plan", 0) * prod["ganancia_va"] * 0.8, 2) if prod["ganancia_va"] else 0
         prod["ganancia_fab_new"] = round(prod.get("plan", 0) * prod["ganancia_sugerido"] * 0.8, 2) if prod["ganancia_sugerido"] else 0
-        prod["precio_sugerido_final"] = round(prod["precio_sugerido"] / 0.60, 2) if prod["precio_sugerido"] > 0 else 0.00
+        prod["precio_sugerido_final"] = cost["precio_local_sugerido_iva"] if prod["precio_sugerido"] > 0 else 0.00
 
     ganancia_total_fab = sum(int(d.get("ganancia_fab") or 0) for d in data)
     ganancia_total_fab_new = sum(int(d.get("ganancia_fab_new") or 0) for d in data)
@@ -354,3 +412,81 @@ async def get_precio_productos(session: AsyncSession, mes: int | None = None) ->
         }
     )
     return data
+
+
+_PRECIOS_LOCALES = text(
+    """
+    select p.id as producto_id,
+           (select af.precio
+              from costos_productosref cp
+              join articulos_final af
+                on cp.ref_id::int = af.idarticulo and af.idarticulo < 2000 and af.activo = 1
+             where cp.producto_id = p.id
+             order by af.idarticulo
+             limit 1)::float as precio_va,
+           (select af.precio
+              from costos_productosref cp
+              join articulos_final af
+                on cp.ref_id::int = af.idarticulo and af.idarticulo >= 2000 and af.activo = 1
+             where cp.producto_id = p.id
+             order by af.idarticulo
+             limit 1)::float as precio_cp
+      from costos_productos p
+     where p.habilitado = true
+       and p.is_producto = true
+    """
+)
+
+
+def _diferencia_pct(precio: float | None, sugerido: float) -> float | None:
+    if not precio or not sugerido:
+        return None
+    return round((precio / sugerido - 1) * 100, 2)
+
+
+async def get_precios_sugeridos(session: AsyncSession) -> list[dict]:
+    """Reporte Precios sugeridos (costo-fabrica-y-precios-sugeridos D5).
+
+    Mano de obra, CIF y parámetros se resuelven una sola vez para todos los
+    productos. Los precios de los locales (`articulos_final`) son con IVA, así
+    que se comparan contra el sugerido con IVA.
+    """
+    locales = {r["producto_id"]: r for r in (await session.execute(_PRECIOS_LOCALES)).mappings().all()}
+    productos = (
+        await session.execute(
+            select(Productos)
+            .where(Productos.id.in_(locales.keys()), Productos.lote_produccion > 0)
+            .order_by(Productos.prioridad, Productos.nombre)
+        )
+    ).scalars().all() if locales else []
+
+    mano_obra = await mano_obra_service.resolver(session)
+    cif = await cif_service.resolver(session, mano_obra=mano_obra)
+    parametros = await precio_sugerido_service.parametros(session)
+
+    filas = []
+    for producto in productos:
+        cost = await get_cost_by_product(
+            session, producto.id, mano_obra=mano_obra, cif=cif, parametros=parametros
+        )
+        sugerido = cost["precio_local_sugerido_iva"]
+        precio_va = locales[producto.id]["precio_va"] or None
+        precio_cp = locales[producto.id]["precio_cp"] or None
+        filas.append({
+            "producto_id": producto.id,
+            "producto_nombre": producto.nombre,
+            "categoria": producto.categoria,
+            **{k: cost[k] for k in (
+                "costo_unitario_mp", "costo_unitario_empaque", "costo_unitario_merma",
+                "costo_unitario_mo", "costo_unitario_fab", "costo_unitario_fabrica",
+                "pct_fabrica", "pct_locales", "precio_fabrica",
+                "precio_local_sugerido", "precio_local_sugerido_iva",
+            )},
+            "precio_va": precio_va,
+            "precio_cp": precio_cp,
+            "dif_va_pct": _diferencia_pct(precio_va, sugerido),
+            "dif_cp_pct": _diferencia_pct(precio_cp, sugerido),
+            "debajo_sugerido": any(p is not None and p < sugerido for p in (precio_va, precio_cp)),
+            "pendientes": cost["pendientes_costeo"],
+        })
+    return filas

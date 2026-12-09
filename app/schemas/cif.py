@@ -102,3 +102,45 @@ class BienRead(BienWrite):
     depreciacion_mensual: float = 0
     depreciacion_mes: float = 0
     meses_restantes: int = 0
+
+
+# ── Parámetros y porcentajes (costo-fabrica-y-precios-sugeridos D5) ────────
+
+
+class ParametrosMesWrite(BaseModel):
+    """`None` en un campo = toma el del último mes anterior que lo tenga."""
+
+    pct_fabrica: float | None = Field(default=None, ge=0, le=1000)
+    pct_locales: float | None = Field(default=None, ge=0, le=1000)
+    pct_merma_general: float | None = Field(default=None, ge=0, le=100)
+    pct_iva: float | None = Field(default=None, ge=0, le=100)
+    redondeo_precio: float | None = Field(default=None, gt=0)
+
+
+class OverrideWrite(BaseModel):
+    categoria: str | None = None
+    producto_id: int | None = None
+    pct_fabrica: float | None = Field(default=None, ge=0, le=1000)
+    pct_locales: float | None = Field(default=None, ge=0, le=1000)
+
+    @model_validator(mode="after")
+    def _un_destino(self):
+        if (self.categoria is None) == (self.producto_id is None):
+            raise ValueError("Cada excepción es de una categoría o de un producto, no de las dos")
+        return self
+
+
+class OverrideRead(OverrideWrite):
+    producto_nombre: str | None = None
+
+
+class ParametrosMesRead(BaseModel):
+    periodo: date
+    pct_fabrica: float
+    pct_locales: float
+    pct_merma_general: float
+    pct_iva: float
+    redondeo_precio: float | None
+    copiados: list[str]
+    configurado: bool
+    overrides: list[OverrideRead]

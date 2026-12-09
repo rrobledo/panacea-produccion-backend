@@ -220,7 +220,7 @@ async def test_con_motor_grafo_la_mano_de_obra_sin_configurar_no_vuelve_al_clasi
     body = (await client.get(f"/costos/costos_materia_prima/{masa.id}")).json()
 
     assert body["costeo_por_capas"] is True
-    assert body["pendientes_costeo"] == ["Mano de obra sin configurar", "Costos de fábrica sin configurar"]
+    assert body["pendientes_costeo"] == ["Mano de obra sin configurar", "Costos de fábrica sin configurar", "Porcentajes sin configurar"]
 
 
 # ── 3.1 · API ──────────────────────────────────────────────────────────────

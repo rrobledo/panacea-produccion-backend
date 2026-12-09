@@ -35,3 +35,8 @@ async def get_costos_materia_prima(
 @router.get("/precio_productos")
 async def get_precio_productos(mes: int | None = None, session: AsyncSession = Depends(get_session)):
     return await costeo_service.get_precio_productos(session, mes)
+
+
+@router.get("/precios-sugeridos")
+async def get_precios_sugeridos(session: AsyncSession = Depends(get_session)):
+    return await costeo_service.get_precios_sugeridos(session)

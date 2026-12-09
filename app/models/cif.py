@@ -68,3 +68,25 @@ class ParametrosPeriodo(Base):
     periodo: Mapped[date] = mapped_column(Date, primary_key=True)
     # None = las horas productivas de la mano de obra del mes.
     horas_normales_mes: Mapped[float | None] = mapped_column(Float, default=None)
+    # costo-fabrica-y-precios-sugeridos: None = el valor del último mes
+    # anterior que lo tenga. Porcentajes como porcentaje (30 = 30 %).
+    pct_fabrica: Mapped[float | None] = mapped_column(Float, default=None)
+    pct_locales: Mapped[float | None] = mapped_column(Float, default=None)
+    pct_merma_general: Mapped[float | None] = mapped_column(Float, default=None)
+    pct_iva: Mapped[float | None] = mapped_column(Float, default=None)
+    redondeo_precio: Mapped[float | None] = mapped_column(Float, default=None)
+
+
+class PorcentajeOverride(Base):
+    """% fábrica / % locales de una categoría de producto o de un producto."""
+
+    __tablename__ = "costos_porcentaje_override"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    categoria: Mapped[str | None] = mapped_column(String(250), default=None, unique=True)
+    producto_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("costos_productos.id", ondelete="CASCADE"), default=None, unique=True
+    )
+    # None = no sobrescribe.
+    pct_fabrica: Mapped[float | None] = mapped_column(Float, default=None)
+    pct_locales: Mapped[float | None] = mapped_column(Float, default=None)

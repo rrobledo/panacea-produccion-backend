@@ -230,6 +230,38 @@ CIF del producto      = horas de mano de obra × tasa_cif_hora
   (`horas_normales_mes: null` returns to the default), `POST|PUT
   /costos/configuracion/cif/items`, `GET|POST|PUT /costos/configuracion/bienes`.
 
+## Costo de fábrica y precios sugeridos (`costo-fabrica-y-precios-sugeridos`, migration `0039`)
+
+Every product cost now adds up to a full factory cost and suggested prices,
+replacing the fixed `÷ 0.70` / `÷ 0.60` of Precio Productos and Estimaciones:
+
+```
+costo_fabrica        = MP × (1 + % merma general) + empaque + MO + CIF      (per unit, no IVA)
+precio_fabrica       = costo_fabrica × (1 + % fábrica)
+precio_local         = precio_fabrica × (1 + % locales)                     (no IVA)
+precio_local_iva     = precio_local × (1 + % IVA), rounded up to `redondeo_precio`
+```
+
+- `costos_insumos.categoria`: `MATERIA_PRIMA` (default) or `EMPAQUE`. Packaging
+  is reported apart (`costo_unitario_empaque`) and takes no general shrinkage;
+  `costo_unitario_mp` is raw materials only.
+- Monthly parameters in `costos_parametros_periodo` (`pct_fabrica`,
+  `pct_locales`, `pct_merma_general`, `pct_iva` default 21, `redondeo_precio`).
+  Each field falls back to the latest earlier month that has it (`copiados`).
+  Without `pct_fabrica`/`pct_locales` the cost lists `"Porcentajes sin configurar"`.
+- `costos_porcentaje_override`: % fábrica / % locales per product category or
+  per product; product > category > general.
+- Process engine: `detalle_costo` lists every pure insumo, even inside a dough
+  (`CostoArticulo.insumos`); the per-line detail moves to `detalle_procesos`. The
+  labour and CIF of intermediate products count as labour and CIF.
+- New response fields: `costo_unitario_empaque`, `costo_unitario_merma`,
+  `costo_unitario_fabrica`, `precio_fabrica`, `precio_local_sugerido`,
+  `precio_local_sugerido_iva`, `pct_fabrica`, `pct_locales`, `pct_iva`.
+- API: `GET|PUT /costos/configuracion/parametros?periodo=YYYY-MM`,
+  `PUT /costos/configuracion/parametros/overrides` (replaces the full list) and
+  `GET /costos/precios-sugeridos` (VA/CP prices from `articulos_final`, which
+  include IVA, compared with `precio_local_sugerido_iva`).
+
 ## Compras / Tesorería / Órdenes de Compra (redesign-cuenta-corriente-proveedor)
 
 Normalized replacement for the old flat `costos_cuentacorrienteproveedor`

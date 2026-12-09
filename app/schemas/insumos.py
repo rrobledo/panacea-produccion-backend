@@ -1,6 +1,10 @@
 from datetime import date, datetime
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
+
+
+CategoriaInsumo = Literal["MATERIA_PRIMA", "EMPAQUE"]
 
 
 class InsumoBase(BaseModel):
@@ -17,6 +21,7 @@ class InsumoCreate(InsumoBase):
     # todavía no conoce este campo (panacea-compras), `cantidad` es la
     # presentación. Misma regla que la migración 0035.
     presentacion_cantidad: float | None = Field(default=None, gt=0)
+    categoria: CategoriaInsumo = "MATERIA_PRIMA"
 
 
 class InsumoUpdate(InsumoBase):
@@ -26,6 +31,8 @@ class InsumoUpdate(InsumoBase):
     # faltan, se conservan.
     cantidad: float | None = None
     presentacion_cantidad: float | None = Field(default=None, gt=0)
+    # Opcional: si no viene, se conserva.
+    categoria: CategoriaInsumo | None = None
 
 
 class InsumoRead(InsumoBase):
@@ -35,6 +42,7 @@ class InsumoRead(InsumoBase):
     cantidad: float
     presentacion_cantidad: float | None = None
     precio_unitario: float | None = None
+    categoria: str = "MATERIA_PRIMA"
     comprometido: float = 0
     disponible: float = 0
     # Tiene una propuesta de precio desde compras sin resolver.
@@ -50,6 +58,7 @@ class InsumoRead(InsumoBase):
             precio=row.precio,
             presentacion_cantidad=row.presentacion_cantidad,
             precio_unitario=row.precio_unitario,
+            categoria=row.categoria or "MATERIA_PRIMA",
             comprometido=comprometido,
             disponible=row.cantidad - comprometido,
             precio_propuesto_pendiente=precio_propuesto_pendiente,

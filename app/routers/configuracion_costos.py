@@ -10,9 +10,21 @@ from app.models.cif import Bien, CifItem
 from app.models.item_gasto import ItemGasto
 from app.models.mano_obra import Personal
 from app.models.maquinaria import Maquina
-from app.schemas.cif import BienRead, BienWrite, CifItemRead, CifItemWrite, CifMesRead, CifMesWrite
+from app.models.productos import Productos
+from app.schemas.cif import (
+    BienRead,
+    BienWrite,
+    CifItemRead,
+    CifItemWrite,
+    CifMesRead,
+    CifMesWrite,
+    OverrideRead,
+    OverrideWrite,
+    ParametrosMesRead,
+    ParametrosMesWrite,
+)
 from app.schemas.mano_obra import ManoObraMesRead, ManoObraMesWrite, PersonalRead, PersonalWrite
-from app.services import cif_service, mano_obra_service
+from app.services import cif_service, mano_obra_service, precio_sugerido_service
 
 router = APIRouter(prefix="/configuracion", tags=["configuracion-costos"])
 
@@ -168,3 +180,54 @@ async def update_bien(bien_id: int, payload: BienWrite, session: AsyncSession = 
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Bien no encontrado")
     await _guardar_bien(session, bien, payload)
     return _leer_bien(bien, mano_obra_service.periodo_actual())
+
+
+# ── Parámetros y porcentajes (costo-fabrica-y-precios-sugeridos D5) ────────
+
+
+async def _parametros_read(session: AsyncSession, periodo) -> ParametrosMesRead:
+    mes = await precio_sugerido_service.parametros(session, periodo)
+    nombres = dict(
+        (await session.execute(select(Productos.id, Productos.nombre).where(Productos.id.in_(mes.por_producto)))).all()
+    ) if mes.por_producto else {}
+    overrides = [
+        OverrideRead(categoria=c, pct_fabrica=o.pct_fabrica, pct_locales=o.pct_locales)
+        for c, o in sorted(mes.por_categoria.items())
+    ] + [
+        OverrideRead(producto_id=pid, producto_nombre=nombres.get(pid), pct_fabrica=o.pct_fabrica, pct_locales=o.pct_locales)
+        for pid, o in sorted(mes.por_producto.items(), key=lambda x: nombres.get(x[0]) or "")
+    ]
+    return ParametrosMesRead(
+        periodo=mes.periodo,
+        pct_fabrica=mes.pct_fabrica,
+        pct_locales=mes.pct_locales,
+        pct_merma_general=mes.pct_merma_general,
+        pct_iva=mes.pct_iva,
+        redondeo_precio=mes.redondeo_precio,
+        copiados=mes.copiados,
+        configurado=mes.configurado,
+        overrides=overrides,
+    )
+
+
+@router.get("/parametros", response_model=ParametrosMesRead)
+async def get_parametros(periodo: str | None = None, session: AsyncSession = Depends(get_session)):
+    return await _parametros_read(session, mano_obra_service.parse_periodo(periodo))
+
+
+@router.put("/parametros", response_model=ParametrosMesRead)
+async def put_parametros(
+    payload: ParametrosMesWrite, periodo: str | None = None, session: AsyncSession = Depends(get_session)
+):
+    fecha = mano_obra_service.parse_periodo(periodo)
+    await precio_sugerido_service.guardar(session, fecha, payload.model_dump())
+    return await _parametros_read(session, fecha)
+
+
+@router.put("/parametros/overrides", response_model=ParametrosMesRead)
+async def put_overrides(
+    payload: list[OverrideWrite], periodo: str | None = None, session: AsyncSession = Depends(get_session)
+):
+    """Reemplaza la lista completa de excepciones (no tienen período)."""
+    await precio_sugerido_service.reemplazar_overrides(session, [o.model_dump() for o in payload])
+    return await _parametros_read(session, mano_obra_service.parse_periodo(periodo))

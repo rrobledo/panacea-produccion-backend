@@ -50,6 +50,21 @@ class CostoArticulo:
     cantidad_buena: float = 0.0
     detalle: list[dict] = field(default_factory=list)
     pendientes: list[str] = field(default_factory=list)
+    # Desglose de `costo_insumos` hasta los insumos puros, aunque estén varios
+    # procesos atrás (costo-fabrica-y-precios-sugeridos D4). Importes del
+    # proceso completo, como `costo_insumos`:
+    #   costo_insumos = Σ insumos + mano_obra_anidada + cif_anidado
+    # donde los dos últimos son la mano de obra y el CIF de los semielaborados.
+    insumos: dict[int, dict] = field(default_factory=dict)
+    mano_obra_anidada: float = 0.0
+    cif_anidado: float = 0.0
+
+    def _sumar_insumo(self, insumo_id: int, nombre: str, categoria: str, importe: float, cantidad: float) -> None:
+        fila = self.insumos.setdefault(
+            insumo_id, {"nombre": nombre, "categoria": categoria, "importe": 0.0, "cantidad": 0.0}
+        )
+        fila["importe"] += importe
+        fila["cantidad"] += cantidad
 
     @property
     def costo_total(self) -> float:
@@ -138,7 +153,7 @@ async def costo_de_articulo(
     precios = {}
     if insumo_ids:
         precios = {
-            i.id: (i.nombre, i.precio_unitario)
+            i.id: (i.nombre, i.precio_unitario, i.categoria or "MATERIA_PRIMA")
             for i in (
                 await session.execute(select(Insumos).where(Insumos.id.in_(insumo_ids)))
             ).scalars().all()
@@ -148,12 +163,13 @@ async def costo_de_articulo(
         if linea.rol != "ENTRADA":
             continue
         if linea.insumo_id:
-            nombre, precio = precios.get(linea.insumo_id, ("", None))
+            nombre, precio, categoria = precios.get(linea.insumo_id, ("", None, "MATERIA_PRIMA"))
             if precio is None:
                 costo.pendientes.append(f"'{nombre}' no tiene presentación: se costea en 0")
                 precio = 0.0
             importe = linea.cantidad * precio
             costo.costo_insumos += importe
+            costo._sumar_insumo(linea.insumo_id, nombre, categoria, importe, linea.cantidad)
             costo.detalle.append(
                 {"tipo": "INSUMO", "nombre": nombre, "cantidad": linea.cantidad, "importe": round(importe, 2)}
             )
@@ -165,6 +181,14 @@ async def costo_de_articulo(
             importe = interno.costo_unitario * linea.cantidad
             costo.costo_insumos += importe
             costo.pendientes.extend(interno.pendientes)
+            # Lo que el semielaborado trae adentro, en la proporción consumida.
+            factor = linea.cantidad / interno.cantidad_buena if interno.cantidad_buena else 0.0
+            for insumo_id, fila in interno.insumos.items():
+                costo._sumar_insumo(
+                    insumo_id, fila["nombre"], fila["categoria"], fila["importe"] * factor, fila["cantidad"] * factor
+                )
+            costo.mano_obra_anidada += (interno.costo_mano_obra + interno.mano_obra_anidada) * factor
+            costo.cif_anidado += (interno.costo_cif + interno.cif_anidado) * factor
             costo.detalle.append(
                 {
                     "tipo": "SEMIELABORADO", "nombre": interno.nombre,
@@ -190,6 +214,11 @@ async def costo_de_articulo(
         costo.costo_mano_obra *= proporcion
         costo.costo_cif *= proporcion
         costo.minutos_mano_obra *= proporcion
+        costo.mano_obra_anidada *= proporcion
+        costo.cif_anidado *= proporcion
+        for fila in costo.insumos.values():
+            fila["importe"] *= proporcion
+            fila["cantidad"] *= proporcion
 
     costo.cantidad_buena = _cantidad_buena(salida, producto, proceso)
     if not costo.cantidad_buena:

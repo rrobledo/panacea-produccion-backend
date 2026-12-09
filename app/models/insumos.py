@@ -18,6 +18,9 @@ class Insumos(Base):
     # Unidades de `unidad_medida` que trae la presentación a la que corresponde
     # `precio` (una bolsa de 25.000 GR). NULL si no se pudo determinar.
     presentacion_cantidad: Mapped[float | None] = mapped_column(Float, default=None)
+    # MATERIA_PRIMA o EMPAQUE: el empaque suma al costo en un renglón aparte y
+    # no lleva merma general (costo-fabrica-y-precios-sugeridos).
+    categoria: Mapped[str] = mapped_column(String(20), default="MATERIA_PRIMA")
 
     @property
     def precio_unitario(self) -> float | None:
