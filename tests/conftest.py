@@ -32,6 +32,8 @@ TRUNCATE_TABLES = [
     "costos_bien",
     "costos_parametros_periodo",
     "costos_porcentaje_override",
+    "costos_cierre_producto",
+    "costos_cierre_periodo",
     "ubicaciones_ubicacion",
     "ordenes_produccion_operacion",
     "procesos_proceso_operacion",

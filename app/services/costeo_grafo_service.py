@@ -28,9 +28,9 @@ from app.models.insumos import Insumos
 from app.models.maquinaria import ProcesoOperacion
 from app.models.procesos import ROLES_SALIDA, Proceso, ProcesoLinea
 from app.models.productos import Productos
-from app.services import cif_service, mano_obra_service, maquinaria_service
-from app.services.cif_service import CifMes
-from app.services.mano_obra_service import PENDIENTE_SIN_CONFIGURAR, ManoObraMes
+from app.services import cif_service, costeo_contexto, maquinaria_service
+from app.services.costeo_contexto import ContextoCosteo
+from app.services.mano_obra_service import PENDIENTE_SIN_CONFIGURAR
 
 PROFUNDIDAD_MAXIMA = 10
 
@@ -98,19 +98,18 @@ async def costo_de_articulo(
     session: AsyncSession,
     articulo_id: int,
     _profundidad: int = 0,
-    mano_obra: ManoObraMes | None = None,
-    cif: CifMes | None = None,
+    contexto: ContextoCosteo | None = None,
 ) -> CostoArticulo:
     """Costo por unidad de un artículo producido, recorriendo el grafo hacia atrás.
 
     La mano de obra se valúa con el costo por hora de la planta del mes
     (mano-obra-configurable), resuelto una vez en la llamada raíz y propagado
-    en la recursión.
+    en la recursión. `contexto` fija el mes (cierre-mensual-costos D2): sin
+    él, el mes en curso.
     """
-    if mano_obra is None:
-        mano_obra = await mano_obra_service.resolver(session)
-    if cif is None:
-        cif = await cif_service.resolver(session, mano_obra=mano_obra)
+    if contexto is None:
+        contexto = await costeo_contexto.para(session)
+    mano_obra, cif = contexto.mano_obra, contexto.cif
     producto = (
         await session.execute(select(Productos).where(Productos.id == articulo_id))
     ).scalars().first()
@@ -131,8 +130,11 @@ async def costo_de_articulo(
             .where(
                 ProcesoLinea.producto_id == articulo_id,
                 ProcesoLinea.rol.in_(ROLES_SALIDA),
-                Proceso.vigente_hasta.is_(None),
+                # La versión vigente en la fecha de corte (D4); hoy, la abierta.
+                Proceso.vigente_desde <= contexto.fecha_corte,
+                (Proceso.vigente_hasta.is_(None)) | (Proceso.vigente_hasta > contexto.fecha_corte),
             )
+            .order_by(Proceso.vigente_desde.desc())
         )
     ).first()
     if fila is None:
@@ -153,7 +155,7 @@ async def costo_de_articulo(
     precios = {}
     if insumo_ids:
         precios = {
-            i.id: (i.nombre, i.precio_unitario, i.categoria or "MATERIA_PRIMA")
+            i.id: (i.nombre, contexto.precios.precio_unitario(i), i.categoria or "MATERIA_PRIMA")
             for i in (
                 await session.execute(select(Insumos).where(Insumos.id.in_(insumo_ids)))
             ).scalars().all()
@@ -177,7 +179,7 @@ async def costo_de_articulo(
             # Un semielaborado: su costo entra ya calculado, no se aplana a
             # insumos. Es lo que hace que cambiar el precio de la harina
             # recostee solo todo lo que consume esa masa.
-            interno = await costo_de_articulo(session, linea.producto_id, _profundidad + 1, mano_obra, cif)
+            interno = await costo_de_articulo(session, linea.producto_id, _profundidad + 1, contexto)
             importe = interno.costo_unitario * linea.cantidad
             costo.costo_insumos += importe
             costo.pendientes.extend(interno.pendientes)
@@ -259,6 +261,5 @@ async def costo_de_todos(session: AsyncSession) -> list[CostoArticulo]:
             ).order_by(Productos.nombre)
         )
     ).scalars().all()
-    mano_obra = await mano_obra_service.resolver(session)
-    cif = await cif_service.resolver(session, mano_obra=mano_obra)
-    return [await costo_de_articulo(session, p.id, mano_obra=mano_obra, cif=cif) for p in productos]
+    contexto = await costeo_contexto.para(session)
+    return [await costo_de_articulo(session, p.id, contexto=contexto) for p in productos]

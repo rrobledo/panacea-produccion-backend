@@ -24,7 +24,7 @@ from app.schemas.cif import (
     ParametrosMesWrite,
 )
 from app.schemas.mano_obra import ManoObraMesRead, ManoObraMesWrite, PersonalRead, PersonalWrite
-from app.services import cif_service, mano_obra_service, precio_sugerido_service
+from app.services import cierre_service, cif_service, mano_obra_service, precio_sugerido_service
 
 router = APIRouter(prefix="/configuracion", tags=["configuracion-costos"])
 
@@ -40,6 +40,7 @@ async def put_mano_obra(
     payload: ManoObraMesWrite, periodo: str | None = None, session: AsyncSession = Depends(get_session)
 ):
     fecha = mano_obra_service.parse_periodo(periodo)
+    await cierre_service.exigir_abierto(session, fecha)
     await mano_obra_service.guardar(
         session,
         fecha,
@@ -93,6 +94,7 @@ async def get_cif(periodo: str | None = None, session: AsyncSession = Depends(ge
 @router.put("/cif", response_model=CifMesRead)
 async def put_cif(payload: CifMesWrite, periodo: str | None = None, session: AsyncSession = Depends(get_session)):
     fecha = mano_obra_service.parse_periodo(periodo)
+    await cierre_service.exigir_abierto(session, fecha)
     await cif_service.guardar(
         session, fecha, [(i.cif_item_id, i.importe) for i in payload.importes], payload.horas_normales_mes
     )
@@ -220,6 +222,7 @@ async def put_parametros(
     payload: ParametrosMesWrite, periodo: str | None = None, session: AsyncSession = Depends(get_session)
 ):
     fecha = mano_obra_service.parse_periodo(periodo)
+    await cierre_service.exigir_abierto(session, fecha)
     await precio_sugerido_service.guardar(session, fecha, payload.model_dump())
     return await _parametros_read(session, fecha)
 

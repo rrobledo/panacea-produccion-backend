@@ -230,6 +230,33 @@ CIF del producto      = horas de mano de obra × tasa_cif_hora
   (`horas_normales_mes: null` returns to the default), `POST|PUT
   /costos/configuracion/cif/items`, `GET|POST|PUT /costos/configuracion/bienes`.
 
+## Cierre mensual de costos (`cierre-mensual-costos`, migration `0040`)
+
+Any month can be costed with its own values, and closing a month freezes it.
+
+- **Period context** (`app/services/costeo_contexto.py`): `para(session, periodo)`
+  resolves the month's labour, CIF, depreciation and markups once, plus the
+  insumo prices in force on the cut-off date (last day of the month, or today
+  for the current month) from the approved price history, and the process
+  version in force on that date. Without a period it is the current month, so
+  today's figures do not change.
+- **Closing** (`POST /costos/cierre/{YYYY-MM}/cerrar`) stores one row per enabled
+  product in `costos_cierre_producto` (components, prices, markups, insumo
+  detail, pending items and the full cost response in `resultado`). A future
+  month is rejected (400); closing twice is a 409.
+- A closed month is read from its snapshot (`cerrado: true`, same keys as the
+  live calculation). `PUT` of labour, CIF and parameters for a closed month
+  returns 409. Markup exceptions and assets are not monthly and stay editable.
+- **Reopening** (`POST …/reabrir`) deletes the snapshot and records who and
+  when (`veces_reabierto`).
+- `GET /costos/cierre/{YYYY-MM}` (state) and `GET …/resumen` (factory cost per
+  product against the previous month, split by component).
+- `periodo=YYYY-MM` on `GET /costos/costos_materia_prima/{id}`,
+  `GET /costos/precios-sugeridos` and `GET /costos/precio_productos` (where it
+  also selects the plan month; `mes` alone keeps meaning that month of this year).
+- **Limitation:** classic recipes (`costos_costos`) have no versions, so an open
+  past month uses today's recipe. Close each month when it ends.
+
 ## Costo de fábrica y precios sugeridos (`costo-fabrica-y-precios-sugeridos`, migration `0039`)
 
 Every product cost now adds up to a full factory cost and suggested prices,
