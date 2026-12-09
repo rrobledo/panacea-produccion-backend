@@ -195,6 +195,41 @@ costo_hora            = costo_empresa_persona × personas con horas > 0 ÷ Σ ho
 
 Load the current month right after deploying: until then labour costs 0.
 
+## Costos de fábrica y depreciación (`cif-y-depreciacion`, migration `0038`)
+
+Indirect manufacturing costs (CIF) and asset depreciation are loaded per month in
+**Configuración de costos → Costos de fábrica** and **Bienes y depreciación**,
+replacing `COSTO_FABRICA`, `COSTO_TOTAL_FABRICA`, `TOTAL_EMPLEADOS`,
+`TOTAL_HORAS_FABRICA_MENSUAL` and the machine hourly rate:
+
+```
+depreciación del bien = (valor_compra - valor_residual) / vida_util_meses   (lineal)
+tasa_cif_hora         = (Σ importes CIF del mes + depreciación del mes) ÷ horas normales
+CIF del producto      = horas de mano de obra × tasa_cif_hora
+```
+
+- Tables: `costos_cif_item` (seeded with the usual items, deactivate instead of
+  delete), `costos_cif_valor` (amount per item per month), `costos_bien`
+  (assets, optionally linked to a machine) and `costos_parametros_periodo`
+  (`horas_normales_mes`; phase 5 adds columns).
+- An active item without an amount in a month uses its latest earlier amount,
+  flagged `estimado`. Items linked to a purchase expense item show as
+  `sugerido` the net (no IVA) sum of that month's purchase lines for it; a
+  purchase never changes an amount by itself.
+- Depreciation runs from the month of `fecha_alta` for `vida_util_meses` months,
+  and not after the month of `fecha_baja`.
+- Normal hours default to the month's productive labour hours.
+- Classic engine: `tiempo_produccion × tasa`; `lotes_mensuales` = normal hours ÷
+  `tiempo_produccion`; the monthly profit subtracts the month's CIF +
+  depreciation. Process engine: operator minutes ÷ 60 × tasa (`costo_cif`
+  replaces `costo_maquina`). `costo_unitario_maquina` is gone; responses carry
+  `tasa_cif_hora` and `horas_mo_lote`.
+- Machines: `tarifa_hora` is accepted but ignored (always 0); `MaquinaRead.bien_id`.
+- Without amounts or hours the cost lists `"Costos de fábrica sin configurar"`.
+- API: `GET|PUT /costos/configuracion/cif?periodo=YYYY-MM`
+  (`horas_normales_mes: null` returns to the default), `POST|PUT
+  /costos/configuracion/cif/items`, `GET|POST|PUT /costos/configuracion/bienes`.
+
 ## Compras / Tesorería / Órdenes de Compra (redesign-cuenta-corriente-proveedor)
 
 Normalized replacement for the old flat `costos_cuentacorrienteproveedor`

@@ -78,7 +78,9 @@ async def crear_maquina(session: AsyncSession, payload) -> Maquina:
     ).scalars().first()
     if existente is not None:
         raise _error(f"Ya existe una máquina con el código '{payload.codigo}'")
-    maquina = Maquina(**payload.model_dump())
+    # La tarifa por hora ya no se guarda: el costo de la máquina entra por su
+    # depreciación (cif-y-depreciacion D4). Se acepta para no romper clientes.
+    maquina = Maquina(**payload.model_dump(exclude={"tarifa_hora"}), tarifa_hora=0)
     session.add(maquina)
     await session.commit()
     await session.refresh(maquina)
@@ -87,8 +89,9 @@ async def crear_maquina(session: AsyncSession, payload) -> Maquina:
 
 async def actualizar_maquina(session: AsyncSession, maquina: Maquina, payload) -> Maquina:
     _validar_maquina(payload)
-    for campo, valor in payload.model_dump().items():
+    for campo, valor in payload.model_dump(exclude={"tarifa_hora"}).items():
         setattr(maquina, campo, valor)
+    maquina.tarifa_hora = 0
     await session.commit()
     await session.refresh(maquina)
     return maquina

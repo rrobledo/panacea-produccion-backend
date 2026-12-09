@@ -174,7 +174,7 @@ async def test_dos_ramas_con_distinto_tiempo_cuestan_distinto(session):
     assert costo_pebete.costo_total > costo_frances.costo_total
 
 
-async def test_la_fermentacion_suma_maquina_y_no_mano_de_obra(session):
+async def test_la_fermentacion_no_suma_mano_de_obra_ni_cif(session):
     await _make_centro(session, tarifa=4500)
     harina = await _make_insumo(session, precio=780)
     masa = await _make_producto(session, codigo="CM5", nombre="Masa", is_producto=False,
@@ -196,9 +196,13 @@ async def test_la_fermentacion_suma_maquina_y_no_mano_de_obra(session):
 
     costo = await costeo_grafo_service.costo_de_articulo(session, masa.id)
 
-    # 9 bachas de 12 carros para 100 unidades: la máquina cuesta, el operario no.
-    assert costo.costo_maquina > 0
+    # 9 bachas de 12 carros para 100 unidades sin operario: ni mano de obra ni
+    # CIF, y la tarifa de la cámara ya no cuesta nada (cif-y-depreciacion: la
+    # máquina entra por su depreciación).
+    assert costo.minutos_mano_obra == 0
     assert costo.costo_mano_obra == 0
+    assert costo.costo_cif == 0
+    assert costo.costo_total == costo.costo_insumos
 
 
 # ── 7.7 y 7.8 · reparto del costo conjunto por peso ────────────────────────
@@ -312,7 +316,7 @@ async def test_el_endpoint_devuelve_las_tres_capas(client, session):
     assert response.status_code == 200
     cuerpo = response.json()
     assert cuerpo["costo_insumos"] == 78000.0
-    assert "costo_mano_obra" in cuerpo and "costo_maquina" in cuerpo
+    assert "costo_mano_obra" in cuerpo and "costo_cif" in cuerpo
     assert cuerpo["costo_unitario"] == 780.0
 
 
@@ -353,8 +357,9 @@ async def test_costos_materia_prima_usa_las_capas_con_el_flag(client, session, m
     cuerpo = con_flag.json()
     assert cuerpo["costeo_por_capas"] is True
     assert cuerpo["costo_unitario_mp"] == 780.0
-    # Una sola figura por concepto, sin el par costo_*/costo_*_new.
-    assert "costo_unitario_maquina" in cuerpo
+    # El costo de máquina desapareció: el costo de fábrica es el CIF.
+    assert "costo_unitario_maquina" not in cuerpo
+    assert "costo_unitario_fab" in cuerpo and "tasa_cif_hora" in cuerpo
 
 
 # ── separar-precio-insumo-del-stock · precio unitario ──────────────────────
@@ -374,7 +379,8 @@ async def test_el_grafo_divide_por_la_presentacion(session):
 
     # 6000 g × 45000 / 25000 = 10800, no 6000 × 45000.
     assert round(costo.costo_insumos, 2) == 10800.0
-    assert costo.pendientes == []
+    # Sin pendientes de insumos; los costos de fábrica no se cargan acá.
+    assert costo.pendientes == ["Costos de fábrica sin configurar"]
 
 
 async def test_el_grafo_no_depende_del_stock(session):

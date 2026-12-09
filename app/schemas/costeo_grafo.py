@@ -35,7 +35,8 @@ class CostoArticuloRead(BaseModel):
     unidad_base: str
     costo_insumos: float
     costo_mano_obra: float
-    costo_maquina: float
+    costo_cif: float
+    minutos_mano_obra: float
     costo_total: float
     cantidad_buena: float
     costo_unitario: float
@@ -50,7 +51,8 @@ class CostoArticuloRead(BaseModel):
             unidad_base=costo.unidad_base,
             costo_insumos=round(costo.costo_insumos, 2),
             costo_mano_obra=round(costo.costo_mano_obra, 2),
-            costo_maquina=round(costo.costo_maquina, 2),
+            costo_cif=round(costo.costo_cif, 2),
+            minutos_mano_obra=round(costo.minutos_mano_obra, 2),
             costo_total=round(costo.costo_total, 2),
             cantidad_buena=round(costo.cantidad_buena, 3),
             costo_unitario=round(costo.costo_unitario, 4),

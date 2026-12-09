@@ -6,17 +6,19 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
 from app.models.productos import Costos, Productos
-from app.services import mano_obra_service
-from app.services.mano_obra_service import PENDIENTE_SIN_CONFIGURAR, ManoObraMes
+from app.services import cif_service, mano_obra_service
+from app.services.cif_service import CifMes
+from app.services.mano_obra_service import ManoObraMes
 
-# Ported as-is from panacea-backend/vercel_app/settings.py — not env-configurable
-# there either; a deliberate hardcoded business constant, not a secret.
-COSTO_TOTAL_FABRICA = 15_000_000
-COSTO_FABRICA = 4_800_000
-# La mano de obra ya no sale de constantes: ver mano_obra_service
-# (mano-obra-configurable). Estas dos quedan hasta la fase 4 (CIF).
-TOTAL_EMPLEADOS = 8
-TOTAL_HORAS_FABRICA_MENSUAL = TOTAL_EMPLEADOS * 44 * 4
+# Ningún valor de fábrica sale de constantes: la mano de obra viene de
+# mano_obra_service (mano-obra-configurable) y los costos indirectos y la
+# depreciación de cif_service (cif-y-depreciacion).
+
+# Pendientes que avisan pero no invalidan el costeo por procesos.
+PENDIENTES_DE_CONFIGURACION = {
+    mano_obra_service.PENDIENTE_SIN_CONFIGURAR,
+    cif_service.PENDIENTE_SIN_CONFIGURAR,
+}
 
 
 def _costo_insumo(insumo, cantidad: float, cantidad_lotes: int) -> float:
@@ -43,8 +45,9 @@ async def get_cost_by_product(
     utilidad: float | None = None,
     precio_actual: float | None = None,
     mano_obra: ManoObraMes | None = None,
+    cif: CifMes | None = None,
 ) -> dict:
-    """`mano_obra`: el mes ya resuelto, para no consultarlo por cada producto."""
+    """`mano_obra` y `cif`: el mes ya resuelto, para no consultarlo por cada producto."""
     prod = await session.get(Productos, producto_id)
     if prod is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Producto not found")
@@ -73,19 +76,34 @@ async def get_cost_by_product(
     precio_sugerido = round(sum_cost / lote_produccion * ((utilidad / 100) + 1), 2)
     costo_unitario_mp = round(sum_cost / lote_produccion, 2)
     margen_utilidad = round(((precio_actual / sum_cost * lote_produccion) - 1) * 100, 2)
-    lotes_mensuales = int(TOTAL_HORAS_FABRICA_MENSUAL / prod.tiempo_produccion)
-    venta_estimada_mensual = round(lote_produccion * lotes_mensuales * precio_actual, 2)
-    costo_estimado_mensual = round(lote_produccion * lotes_mensuales * costo_unitario_mp, 2)
-    prod_utilidad_mensual = round(venta_estimada_mensual - costo_estimado_mensual, 2)
-    total_utilidad_mensual = round(prod_utilidad_mensual - COSTO_TOTAL_FABRICA, 2)
-    utilidad_mensual = round(((venta_estimada_mensual / (costo_estimado_mensual + COSTO_TOTAL_FABRICA)) - 1) * 100, 2)
 
     if mano_obra is None:
         mano_obra = await mano_obra_service.resolver(session)
-    pendientes_mo = [] if mano_obra.configurado else [PENDIENTE_SIN_CONFIGURAR]
-    # tiempo_produccion son horas por lote.
-    costo_mo = prod.tiempo_produccion * mano_obra.costo_hora
-    costo_fab = prod.tiempo_produccion * (COSTO_FABRICA / TOTAL_HORAS_FABRICA_MENSUAL)
+    if cif is None:
+        cif = await cif_service.resolver(session, mano_obra=mano_obra)
+    pendientes_config = []
+    if not mano_obra.configurado:
+        pendientes_config.append(mano_obra_service.PENDIENTE_SIN_CONFIGURAR)
+    if not cif.configurado:
+        pendientes_config.append(cif_service.PENDIENTE_SIN_CONFIGURAR)
+
+    # Cuántos lotes entran en las horas normales del mes, y la utilidad del
+    # mes después de cubrir los costos de fábrica y la depreciación.
+    lotes_mensuales = (
+        int(cif.horas_normales / prod.tiempo_produccion) if prod.tiempo_produccion and cif.horas_normales else 0
+    )
+    venta_estimada_mensual = round(lote_produccion * lotes_mensuales * precio_actual, 2)
+    costo_estimado_mensual = round(lote_produccion * lotes_mensuales * costo_unitario_mp, 2)
+    prod_utilidad_mensual = round(venta_estimada_mensual - costo_estimado_mensual, 2)
+    total_utilidad_mensual = round(prod_utilidad_mensual - cif.total, 2)
+    base_mensual = costo_estimado_mensual + cif.total
+    utilidad_mensual = round(((venta_estimada_mensual / base_mensual) - 1) * 100, 2) if base_mensual else 0
+
+    # tiempo_produccion son horas de mano de obra por lote: valen la mano de
+    # obra y absorben los costos de fábrica (CIF) a la tasa del mes.
+    horas_mo_lote = prod.tiempo_produccion
+    costo_mo = horas_mo_lote * mano_obra.costo_hora
+    costo_fab = horas_mo_lote * cif.tasa_hora
 
     detalle_costo = [
         {"insumo_nombre": d.insumo.nombre, **_gen_costo_detalle(importe, d.cantidad, cantidad_lotes, sum(importes))}
@@ -103,15 +121,18 @@ async def get_cost_by_product(
     if get_settings().motor_grafo:
         from app.services import costeo_grafo_service
 
-        capas = await costeo_grafo_service.costo_de_articulo(session, producto_id, mano_obra=mano_obra)
-        # La mano de obra sin configurar no invalida el grafo: se costea en 0
-        # y se avisa igual que en el cálculo clásico.
-        bloqueantes = [p for p in capas.pendientes if p != PENDIENTE_SIN_CONFIGURAR]
+        capas = await costeo_grafo_service.costo_de_articulo(
+            session, producto_id, mano_obra=mano_obra, cif=cif
+        )
+        # Mano de obra o CIF sin configurar no invalidan el grafo: se costean
+        # en 0 y se avisa igual que en el cálculo clásico.
+        bloqueantes = [p for p in capas.pendientes if p not in PENDIENTES_DE_CONFIGURACION]
         grafo_ok = not bloqueantes and capas.cantidad_buena
         if grafo_ok:
             costo_unitario_mp = round(capas.costo_insumos / capas.cantidad_buena, 2)
             costo_mo = capas.costo_mano_obra
-            costo_fab = capas.costo_maquina
+            costo_fab = capas.costo_cif
+            horas_mo_lote = round(capas.minutos_mano_obra / 60, 4)
             detalle_costo = [
                 {
                     "insumo_nombre": d["nombre"],
@@ -130,17 +151,17 @@ async def get_cost_by_product(
         "producto_nombre": prod.nombre,
         "lote_produccion": lote_produccion,
         "tiempo_produccion": prod.tiempo_produccion,
-        # Una sola figura por concepto: `costo_unitario_maquina` reemplaza al par
-        # `costo_unitario_fab` / `costo_unitario_fab_new`, que convivían sin que
-        # nada dijera cuál regía (tarea 7.10).
-        "costo_unitario_maquina": round(costo_fab / lote_produccion, 2),
+        # Horas de mano de obra del lote y tasa CIF del mes con la que se
+        # valuó `costo_lote_fab` (cif-y-depreciacion).
+        "horas_mo_lote": horas_mo_lote,
+        "tasa_cif_hora": round(cif.tasa_hora, 2),
         "costeo_por_capas": bool(capas is not None and grafo_ok),
         # Si el grafo costeó, sus pendientes son los que valen; si no, se suman
         # los del cálculo clásico (insumos sin presentación) a los del grafo.
         "pendientes_costeo": (
             capas.pendientes
             if capas is not None and grafo_ok
-            else pendientes_mp + (bloqueantes if capas else []) + pendientes_mo
+            else pendientes_mp + (bloqueantes if capas else []) + pendientes_config
         ),
         "utilidad": utilidad,
         "precio_actual": precio_actual,
@@ -174,13 +195,14 @@ async def get_all_cost(
     result = await session.execute(select(Productos))
     productos = result.scalars().all()
     mano_obra = await mano_obra_service.resolver(session)
+    cif = await cif_service.resolver(session, mano_obra=mano_obra)
 
     summaries = []
     for producto in productos:
         if producto.lote_produccion <= 1:
             continue
         cost = await get_cost_by_product(
-            session, producto.id, cantidad_lotes, lote_produccion, utilidad, precio_actual, mano_obra=mano_obra
+            session, producto.id, cantidad_lotes, lote_produccion, utilidad, precio_actual, mano_obra=mano_obra, cif=cif
         )
         cost.pop("detalle_costo")
         summaries.append({"producto_id": producto.id, **cost})
@@ -264,13 +286,16 @@ async def get_precio_productos(session: AsyncSession, mes: int | None = None) ->
     result = await session.execute(stmt, {"mes": mes})
     data = [dict(row) for row in result.mappings().all()]
     mano_obra = await mano_obra_service.resolver(session)
+    cif = await cif_service.resolver(session, mano_obra=mano_obra)
 
     for prod in data:
-        cost = await get_cost_by_product(session, prod["producto_id"], mano_obra=mano_obra)
+        cost = await get_cost_by_product(session, prod["producto_id"], mano_obra=mano_obra, cif=cif)
         prod["costo_unitario_mp"] = cost["costo_unitario_mp"]
         prod["costo_unitario_mo"] = cost["costo_unitario_mo"]
+        # Un solo costo de fábrica: el CIF absorbido por horas de mano de obra
+        # (cif-y-depreciacion). Antes se repartían 15.000.000 fijos.
         prod["costo_unitario_fab_new"] = cost["costo_unitario_fab"]
-        prod["costo_unitario_fab"] = round(COSTO_TOTAL_FABRICA / (cost["lotes_mensuales"] * cost["lote_produccion"]), 2)
+        prod["costo_unitario_fab"] = cost["costo_unitario_fab"]
         prod["costo_total"] = prod["costo_unitario_mp"] + prod["costo_unitario_fab"]
         prod["costo_total_new"] = round(prod["costo_unitario_mp"] + prod["costo_unitario_mo"] + prod["costo_unitario_fab_new"], 2)
         prod["precio_sugerido"] = round(prod["costo_total_new"] / 0.70, 2) if prod["costo_total_new"] > 0 else 0.00

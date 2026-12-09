@@ -11,6 +11,7 @@ class MaquinaBase(BaseModel):
     capacidad_unidad: str
     minutos_setup: int = 0
     minutos_limpieza: int = 0
+    # Ignorada desde cif-y-depreciacion: siempre 0.
     tarifa_hora: float = 0
     area: str = "Todos"
     estado: str = "ACTIVA"
@@ -26,6 +27,8 @@ class MaquinaRead(MaquinaBase):
     model_config = ConfigDict(from_attributes=True)
 
     id: int
+    # Bien vinculado, si la máquina se deprecia (cif-y-depreciacion D4).
+    bien_id: int | None = None
 
 
 class ProcesoOperacionBase(BaseModel):

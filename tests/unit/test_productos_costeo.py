@@ -259,8 +259,8 @@ async def test_costo_mp_usa_el_precio_unitario(client, session):
 
     assert body["detalle_costo"][0]["costo_individual"] == 10800
     assert body["costo_lote_mp"] == 10800
-    # Sin pendientes de materia prima; solo el aviso de mano de obra.
-    assert body["pendientes_costeo"] == ["Mano de obra sin configurar"]
+    # Sin pendientes de materia prima; solo los avisos de configuración.
+    assert body["pendientes_costeo"] == ["Mano de obra sin configurar", "Costos de fábrica sin configurar"]
 
 
 async def test_costo_mp_no_depende_del_stock(client, session):

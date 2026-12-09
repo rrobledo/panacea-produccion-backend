@@ -11,8 +11,10 @@ hace que dos productos de la misma masa no terminen costando lo mismo:
                     ÷ cantidad buena del lote
 
     costo_rama    = masa_consumida × costo_kg_masa
-                  + minutos_directos × costo_hora_planta
-                  + minutos_maquina  × tarifa_maquina
+                  + minutos_operario × (costo_hora_planta + tasa_cif_hora)
+
+La máquina no tiene tarifa propia: su costo entra por su depreciación, que es
+parte del CIF (cif-y-depreciacion).
 
     costo_unitario = costo_rama ÷ salida_buena_de_la_rama
 """
@@ -26,7 +28,8 @@ from app.models.insumos import Insumos
 from app.models.maquinaria import ProcesoOperacion
 from app.models.procesos import ROLES_SALIDA, Proceso, ProcesoLinea
 from app.models.productos import Productos
-from app.services import mano_obra_service, maquinaria_service
+from app.services import cif_service, mano_obra_service, maquinaria_service
+from app.services.cif_service import CifMes
 from app.services.mano_obra_service import PENDIENTE_SIN_CONFIGURAR, ManoObraMes
 
 PROFUNDIDAD_MAXIMA = 10
@@ -39,32 +42,22 @@ class CostoArticulo:
     unidad_base: str
     costo_insumos: float = 0.0
     costo_mano_obra: float = 0.0
-    costo_maquina: float = 0.0
+    # Costos indirectos de fábrica absorbidos por los minutos de operario.
+    costo_cif: float = 0.0
+    # Minutos de mano de obra del proceso propio (sin los de semielaborados,
+    # que entran ya costeados).
+    minutos_mano_obra: float = 0.0
     cantidad_buena: float = 0.0
     detalle: list[dict] = field(default_factory=list)
     pendientes: list[str] = field(default_factory=list)
 
     @property
     def costo_total(self) -> float:
-        return self.costo_insumos + self.costo_mano_obra + self.costo_maquina
+        return self.costo_insumos + self.costo_mano_obra + self.costo_cif
 
     @property
     def costo_unitario(self) -> float:
         return self.costo_total / self.cantidad_buena if self.cantidad_buena else 0.0
-
-
-async def _minutos_de_maquina(session: AsyncSession, proceso: Proceso, cantidad: float) -> float:
-    """Costo de máquina de un proceso, a partir de sus operaciones y bachas."""
-    total = 0.0
-    for operacion in await maquinaria_service.operaciones_de_proceso(session, proceso.id):
-        maquina = await maquinaria_service.resolver_maquina(
-            session, operacion.maquina_tipo, operacion.capacidad_minima
-        )
-        if maquina is None:
-            continue
-        _bachas, minutos = maquinaria_service.minutos_de_operacion(operacion, maquina, cantidad)
-        total += minutos / 60 * (maquina.tarifa_hora or 0)
-    return total
 
 
 async def _minutos_operario(session: AsyncSession, proceso: Proceso, cantidad: float) -> float:
@@ -91,6 +84,7 @@ async def costo_de_articulo(
     articulo_id: int,
     _profundidad: int = 0,
     mano_obra: ManoObraMes | None = None,
+    cif: CifMes | None = None,
 ) -> CostoArticulo:
     """Costo por unidad de un artículo producido, recorriendo el grafo hacia atrás.
 
@@ -100,6 +94,8 @@ async def costo_de_articulo(
     """
     if mano_obra is None:
         mano_obra = await mano_obra_service.resolver(session)
+    if cif is None:
+        cif = await cif_service.resolver(session, mano_obra=mano_obra)
     producto = (
         await session.execute(select(Productos).where(Productos.id == articulo_id))
     ).scalars().first()
@@ -132,6 +128,8 @@ async def costo_de_articulo(
     costo_hora = mano_obra.costo_hora
     if _profundidad == 0 and not mano_obra.configurado:
         costo.pendientes.append(PENDIENTE_SIN_CONFIGURAR)
+    if _profundidad == 0 and not cif.configurado:
+        costo.pendientes.append(cif_service.PENDIENTE_SIN_CONFIGURAR)
 
     insumo_ids = [linea.insumo_id for linea in proceso.lineas if linea.rol == "ENTRADA" and linea.insumo_id]
     # Precio por unidad de medida (precio / presentación), nunca el de la
@@ -163,7 +161,7 @@ async def costo_de_articulo(
             # Un semielaborado: su costo entra ya calculado, no se aplana a
             # insumos. Es lo que hace que cambiar el precio de la harina
             # recostee solo todo lo que consume esa masa.
-            interno = await costo_de_articulo(session, linea.producto_id, _profundidad + 1, mano_obra)
+            interno = await costo_de_articulo(session, linea.producto_id, _profundidad + 1, mano_obra, cif)
             importe = interno.costo_unitario * linea.cantidad
             costo.costo_insumos += importe
             costo.pendientes.extend(interno.pendientes)
@@ -173,11 +171,11 @@ async def costo_de_articulo(
                     "cantidad": linea.cantidad, "importe": round(importe, 2),
                 }
             )
-        costo.costo_mano_obra += (linea.minutos_directos or 0) / 60 * costo_hora
+        costo.minutos_mano_obra += linea.minutos_directos or 0
 
-    minutos_operario = await _minutos_operario(session, proceso, proceso.lote_referencia)
-    costo.costo_mano_obra += minutos_operario / 60 * costo_hora
-    costo.costo_maquina = await _minutos_de_maquina(session, proceso, proceso.lote_referencia)
+    costo.minutos_mano_obra += await _minutos_operario(session, proceso, proceso.lote_referencia)
+    costo.costo_mano_obra = costo.minutos_mano_obra / 60 * costo_hora
+    costo.costo_cif = costo.minutos_mano_obra / 60 * cif.tasa_hora
 
     # ── Reparto del costo conjunto (design.md D7) ──────────────────────────
     # El residuo sin valor no recibe costo: su peso se absorbe entre las salidas
@@ -190,7 +188,8 @@ async def costo_de_articulo(
         proporcion = peso_propio / peso_util if peso_util else 0
         costo.costo_insumos *= proporcion
         costo.costo_mano_obra *= proporcion
-        costo.costo_maquina *= proporcion
+        costo.costo_cif *= proporcion
+        costo.minutos_mano_obra *= proporcion
 
     costo.cantidad_buena = _cantidad_buena(salida, producto, proceso)
     if not costo.cantidad_buena:
@@ -232,4 +231,5 @@ async def costo_de_todos(session: AsyncSession) -> list[CostoArticulo]:
         )
     ).scalars().all()
     mano_obra = await mano_obra_service.resolver(session)
-    return [await costo_de_articulo(session, p.id, mano_obra=mano_obra) for p in productos]
+    cif = await cif_service.resolver(session, mano_obra=mano_obra)
+    return [await costo_de_articulo(session, p.id, mano_obra=mano_obra, cif=cif) for p in productos]

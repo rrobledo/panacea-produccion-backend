@@ -196,7 +196,7 @@ async def test_motor_de_procesos_usa_el_costo_por_hora(session):
 
     assert round(costo.costo_mano_obra, 2) == 8_227.80
     assert round(costo.costo_unitario, 2) == 822.78
-    assert costo.pendientes == []
+    assert "Mano de obra sin configurar" not in costo.pendientes
 
 
 async def test_motor_de_procesos_sin_configurar(session):
@@ -205,7 +205,8 @@ async def test_motor_de_procesos_sin_configurar(session):
     costo = await costeo_grafo_service.costo_de_articulo(session, masa.id)
 
     assert costo.costo_mano_obra == 0
-    assert costo.pendientes == ["Mano de obra sin configurar"]
+    # Los costos de fábrica tampoco están cargados en este test.
+    assert costo.pendientes == ["Mano de obra sin configurar", "Costos de fábrica sin configurar"]
 
 
 async def test_con_motor_grafo_la_mano_de_obra_sin_configurar_no_vuelve_al_clasico(
@@ -219,7 +220,7 @@ async def test_con_motor_grafo_la_mano_de_obra_sin_configurar_no_vuelve_al_clasi
     body = (await client.get(f"/costos/costos_materia_prima/{masa.id}")).json()
 
     assert body["costeo_por_capas"] is True
-    assert body["pendientes_costeo"] == ["Mano de obra sin configurar"]
+    assert body["pendientes_costeo"] == ["Mano de obra sin configurar", "Costos de fábrica sin configurar"]
 
 
 # ── 3.1 · API ──────────────────────────────────────────────────────────────
