@@ -123,8 +123,8 @@ async def get_insumos_by_month(
                         ci.nombre as insumo,
                         round(sum(cc.cantidad::decimal / p.lote_produccion::decimal * d.plan::decimal), 2) as plan,
                         round(sum(cc.cantidad::decimal / p.lote_produccion::decimal * d.prod::decimal), 2) as usado,
-                        round((sum(cc.cantidad::decimal / p.lote_produccion::decimal * d.plan::decimal) / ci.cantidad * ci.precio)::decimal, 2) as plan_precio,
-                        round((sum(cc.cantidad::decimal / p.lote_produccion::decimal * d.prod::decimal) / ci.cantidad * ci.precio)::decimal, 2) as usado_precio
+                        round((sum(cc.cantidad::decimal / p.lote_produccion::decimal * d.plan::decimal) * coalesce(ci.precio::decimal / nullif(ci.presentacion_cantidad, 0)::decimal, 0))::decimal, 2) as plan_precio,
+                        round((sum(cc.cantidad::decimal / p.lote_produccion::decimal * d.prod::decimal) * coalesce(ci.precio::decimal / nullif(ci.presentacion_cantidad, 0)::decimal, 0))::decimal, 2) as usado_precio
                   from data d
                     join costos_productos p
                       on d.producto_id = p.id
@@ -150,8 +150,8 @@ async def get_insumos_by_month(
                         ci.nombre as insumo,
                         round(sum(cc.cantidad::decimal / p.lote_produccion::decimal * d.plan::decimal), 2) as plan,
                         round(sum(cc.cantidad::decimal / p.lote_produccion::decimal * d.prod::decimal), 2) as usado,
-                        round((sum(cc.cantidad::decimal / p.lote_produccion::decimal * d.plan::decimal) / ci.cantidad * ci.precio)::decimal, 2) as plan_precio,
-                        round((sum(cc.cantidad::decimal / p.lote_produccion::decimal * d.prod::decimal) / ci.cantidad * ci.precio)::decimal, 2) as usado_precio
+                        round((sum(cc.cantidad::decimal / p.lote_produccion::decimal * d.plan::decimal) * coalesce(ci.precio::decimal / nullif(ci.presentacion_cantidad, 0)::decimal, 0))::decimal, 2) as plan_precio,
+                        round((sum(cc.cantidad::decimal / p.lote_produccion::decimal * d.prod::decimal) * coalesce(ci.precio::decimal / nullif(ci.presentacion_cantidad, 0)::decimal, 0))::decimal, 2) as usado_precio
                   from data d
                     join costos_productos p
                       on d.producto_id = p.id

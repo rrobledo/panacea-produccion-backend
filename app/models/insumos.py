@@ -11,5 +11,17 @@ class Insumos(Base):
     codigo: Mapped[str] = mapped_column(String(50), default="")
     nombre: Mapped[str] = mapped_column(String(250))
     unidad_medida: Mapped[str] = mapped_column(String(10), default="GR")
+    # Stock. No interviene en ningún costo (ver migración 0035).
     cantidad: Mapped[float] = mapped_column(Float)
+    # Precio de la presentación de compra, no de una unidad.
     precio: Mapped[float] = mapped_column(Float)
+    # Unidades de `unidad_medida` que trae la presentación a la que corresponde
+    # `precio` (una bolsa de 25.000 GR). NULL si no se pudo determinar.
+    presentacion_cantidad: Mapped[float | None] = mapped_column(Float, default=None)
+
+    @property
+    def precio_unitario(self) -> float | None:
+        """Costo de una unidad de `unidad_medida`; None sin presentación."""
+        if not self.presentacion_cantidad:
+            return None
+        return (self.precio or 0) / self.presentacion_cantidad

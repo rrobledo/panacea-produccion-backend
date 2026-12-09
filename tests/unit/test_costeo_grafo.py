@@ -36,7 +36,9 @@ async def _make_producto(session, **overrides):
 
 
 async def _make_insumo(session, **overrides):
-    defaults = dict(nombre="Harina", unidad_medida="KG", cantidad=100000, precio=780)
+    # Presentación de 1 kg: el `precio` de estos tests es el de un kilo. La
+    # `cantidad` (100.000) es stock y no interviene en el costo.
+    defaults = dict(nombre="Harina", unidad_medida="KG", cantidad=100000, precio=780, presentacion_cantidad=1)
     defaults.update(overrides)
     insumo = Insumos(**defaults)
     session.add(insumo)
@@ -339,3 +341,89 @@ async def test_costos_materia_prima_usa_las_capas_con_el_flag(client, session, m
     assert cuerpo["costo_unitario_mp"] == 780.0
     # Una sola figura por concepto, sin el par costo_*/costo_*_new.
     assert "costo_unitario_maquina" in cuerpo
+
+
+# ── separar-precio-insumo-del-stock · precio unitario ──────────────────────
+
+async def test_el_grafo_divide_por_la_presentacion(session):
+    await _make_centro(session)
+    harina = await _make_insumo(session, nombre="Harina", unidad_medida="GR", cantidad=18000,
+                                precio=45000, presentacion_cantidad=25000)
+    masa = await _make_producto(session, codigo="PU1", nombre="Masa PU", is_producto=False,
+                                naturaleza="SEMIELABORADO", unidad_base="KG", vendible=False)
+    await _make_proceso(session, "ELAB-PU1", "ELABORACION", 6, [
+        dict(rol="ENTRADA", insumo_id=harina.id, cantidad=6000, unidad="GR", orden=0),
+        dict(rol="SALIDA", producto_id=masa.id, cantidad=6, unidad="KG", orden=1),
+    ])
+
+    costo = await costeo_grafo_service.costo_de_articulo(session, masa.id)
+
+    # 6000 g × 45000 / 25000 = 10800, no 6000 × 45000.
+    assert round(costo.costo_insumos, 2) == 10800.0
+    assert costo.pendientes == []
+
+
+async def test_el_grafo_no_depende_del_stock(session):
+    await _make_centro(session)
+    harina = await _make_insumo(session, precio=780)
+    masa = await _make_producto(session, codigo="PU2", nombre="Masa PU2", is_producto=False,
+                                naturaleza="SEMIELABORADO", unidad_base="KG", vendible=False)
+    await _make_proceso(session, "ELAB-PU2", "ELABORACION", 100, [
+        dict(rol="ENTRADA", insumo_id=harina.id, cantidad=100, unidad="KG", orden=0),
+        dict(rol="SALIDA", producto_id=masa.id, cantidad=100, unidad="KG", orden=1),
+    ])
+    antes = (await costeo_grafo_service.costo_de_articulo(session, masa.id)).costo_insumos
+
+    harina.cantidad = 7
+    await session.commit()
+    despues = (await costeo_grafo_service.costo_de_articulo(session, masa.id)).costo_insumos
+
+    assert despues == antes == 78000
+
+
+async def test_el_grafo_marca_pendiente_el_insumo_sin_presentacion(session):
+    await _make_centro(session)
+    sal = await _make_insumo(session, nombre="Sal sin presentacion", precio=500, presentacion_cantidad=None)
+    masa = await _make_producto(session, codigo="PU3", nombre="Masa PU3", is_producto=False,
+                                naturaleza="SEMIELABORADO", unidad_base="KG", vendible=False)
+    await _make_proceso(session, "ELAB-PU3", "ELABORACION", 10, [
+        dict(rol="ENTRADA", insumo_id=sal.id, cantidad=2, unidad="KG", orden=0),
+        dict(rol="SALIDA", producto_id=masa.id, cantidad=10, unidad="KG", orden=1),
+    ])
+
+    costo = await costeo_grafo_service.costo_de_articulo(session, masa.id)
+
+    assert costo.costo_insumos == 0
+    assert any("Sal sin presentacion" in p for p in costo.pendientes)
+
+
+async def test_los_dos_motores_dan_el_mismo_costo_de_materia_prima(client, session, monkeypatch):
+    from app.config import get_settings as _settings
+    from app.models.productos import Costos
+
+    await _make_centro(session)
+    harina = await _make_insumo(session, nombre="Harina", unidad_medida="GR", cantidad=18000,
+                                precio=45000, presentacion_cantidad=25000)
+    masa = await _make_producto(session, codigo="PU4", nombre="Masa PU4", is_producto=False,
+                                naturaleza="SEMIELABORADO", unidad_base="KG", vendible=False,
+                                lote_produccion=100, tiempo_produccion=40)
+    # Misma receta en los dos motores: 6000 g de harina para un lote de 100 kg.
+    session.add(Costos(producto_id=masa.id, insumo_id=harina.id, cantidad=6000))
+    await session.commit()
+    await _make_proceso(session, "ELAB-PU4", "ELABORACION", 100, [
+        dict(rol="ENTRADA", insumo_id=harina.id, cantidad=6000, unidad="GR", orden=0),
+        dict(rol="SALIDA", producto_id=masa.id, cantidad=100, unidad="KG", orden=1),
+    ])
+
+    clasico = (await client.get(f"/costos/costos_materia_prima/{masa.id}")).json()
+    monkeypatch.setenv("MOTOR_GRAFO", "true")
+    _settings.cache_clear()
+    try:
+        grafo = (await client.get(f"/costos/costos_materia_prima/{masa.id}")).json()
+    finally:
+        _settings.cache_clear()
+
+    assert clasico["costeo_por_capas"] is False
+    assert grafo["costeo_por_capas"] is True
+    # 10800 / 100 kg = 108 por kilo, en los dos.
+    assert clasico["costo_unitario_mp"] == grafo["costo_unitario_mp"] == 108.0

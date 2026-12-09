@@ -36,7 +36,10 @@ async def list_insumos(
 
 @router.post("", response_model=InsumoRead, status_code=status.HTTP_201_CREATED)
 async def create_insumo(payload: InsumoCreate, session: AsyncSession = Depends(get_session)):
-    insumo = Insumos(**payload.model_dump())
+    datos = payload.model_dump()
+    if datos["presentacion_cantidad"] is None and payload.cantidad > 0:
+        datos["presentacion_cantidad"] = payload.cantidad
+    insumo = Insumos(**datos)
     session.add(insumo)
     await session.flush()
     if insumo.cantidad:

@@ -128,10 +128,13 @@ async def costo_de_articulo(
     tarifa_centro = tarifas.get(proceso.responsable, 0)
 
     insumo_ids = [linea.insumo_id for linea in proceso.lineas if linea.rol == "ENTRADA" and linea.insumo_id]
+    # Precio por unidad de medida (precio / presentación), nunca el de la
+    # presentación ni el stock: separar-precio-insumo-del-stock. None = sin
+    # presentación, se costea en 0 y queda pendiente.
     precios = {}
     if insumo_ids:
         precios = {
-            i.id: (i.nombre, float(i.precio or 0))
+            i.id: (i.nombre, i.precio_unitario)
             for i in (
                 await session.execute(select(Insumos).where(Insumos.id.in_(insumo_ids)))
             ).scalars().all()
@@ -141,7 +144,10 @@ async def costo_de_articulo(
         if linea.rol != "ENTRADA":
             continue
         if linea.insumo_id:
-            nombre, precio = precios.get(linea.insumo_id, ("", 0.0))
+            nombre, precio = precios.get(linea.insumo_id, ("", None))
+            if precio is None:
+                costo.pendientes.append(f"'{nombre}' no tiene presentación: se costea en 0")
+                precio = 0.0
             importe = linea.cantidad * precio
             costo.costo_insumos += importe
             costo.detalle.append(

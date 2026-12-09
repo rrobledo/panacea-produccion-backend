@@ -18,15 +18,20 @@ TOTAL_EMPLEADOS = 8
 TOTAL_HORAS_FABRICA_MENSUAL = TOTAL_EMPLEADOS * 44 * 4
 
 
-def _gen_costo_detalle(insumo_precio: float, insumo_cantidad: float, cantidad: float, cantidad_lotes: int, costo_total: float) -> dict:
-    raw = insumo_precio / insumo_cantidad * cantidad * cantidad_lotes if insumo_cantidad else 0
-    if insumo_cantidad * cantidad * cantidad_lotes > 0:
-        return {
-            "cantidad": cantidad * cantidad_lotes,
-            "costo_individual": round(raw, 2),
-            "porcentaje_del_total": round(raw / costo_total * 100, 2),
-        }
-    return {"cantidad": cantidad * cantidad_lotes, "costo_individual": 1, "porcentaje_del_total": 1}
+def _costo_insumo(insumo, cantidad: float, cantidad_lotes: int) -> float:
+    """Costo de la línea con el precio unitario del insumo; 0 sin presentación.
+
+    La `cantidad` del insumo es stock y no interviene (separar-precio-insumo-del-stock).
+    """
+    return cantidad * cantidad_lotes * (insumo.precio_unitario or 0)
+
+
+def _gen_costo_detalle(importe: float, cantidad: float, cantidad_lotes: int, costo_total: float) -> dict:
+    return {
+        "cantidad": cantidad * cantidad_lotes,
+        "costo_individual": round(importe, 2),
+        "porcentaje_del_total": round(importe / costo_total * 100, 2) if costo_total else 0,
+    }
 
 
 async def get_cost_by_product(
@@ -50,14 +55,15 @@ async def get_cost_by_product(
     utilidad = utilidad if utilidad is not None else prod.utilidad
     precio_actual = precio_actual if precio_actual is not None else prod.precio_actual
 
-    sum_cost = sum(
-        (
-            d.insumo.precio / d.insumo.cantidad * d.cantidad * cantidad_lotes
-            if d.insumo.cantidad * d.cantidad * cantidad_lotes > 0
-            else 1
-        )
+    importes = [_costo_insumo(d.insumo, d.cantidad, cantidad_lotes) for d in cost_detail]
+    pendientes_mp = [
+        f"'{d.insumo.nombre}' no tiene presentación: se costea en 0"
         for d in cost_detail
-    )
+        if d.insumo.precio_unitario is None
+    ]
+    sum_cost = sum(importes)
+    # Solo para no dividir por cero en los márgenes de abajo; el detalle usa
+    # los importes reales.
     if sum_cost <= 0:
         sum_cost = 1
 
@@ -76,8 +82,8 @@ async def get_cost_by_product(
     costo_fab = prod.tiempo_produccion * (COSTO_FABRICA / TOTAL_HORAS_FABRICA_MENSUAL)
 
     detalle_costo = [
-        {"insumo_nombre": d.insumo.nombre, **_gen_costo_detalle(d.insumo.precio, d.insumo.cantidad, d.cantidad, cantidad_lotes, sum_cost)}
-        for d in cost_detail
+        {"insumo_nombre": d.insumo.nombre, **_gen_costo_detalle(importe, d.cantidad, cantidad_lotes, sum(importes))}
+        for d, importe in zip(cost_detail, importes)
     ]
     detalle_costo.sort(key=lambda x: x["porcentaje_del_total"], reverse=True)
 
@@ -117,7 +123,13 @@ async def get_cost_by_product(
         # nada dijera cuál regía (tarea 7.10).
         "costo_unitario_maquina": round(costo_fab / lote_produccion, 2),
         "costeo_por_capas": capas is not None and not capas.pendientes,
-        "pendientes_costeo": capas.pendientes if capas else [],
+        # Si el grafo costeó, sus pendientes son los que valen; si no, se suman
+        # los del cálculo clásico (insumos sin presentación) a los del grafo.
+        "pendientes_costeo": (
+            capas.pendientes
+            if capas is not None and not capas.pendientes and capas.cantidad_buena
+            else pendientes_mp + (capas.pendientes if capas else [])
+        ),
         "utilidad": utilidad,
         "precio_actual": precio_actual,
         "precio_sugerido": round(precio_sugerido, 2),

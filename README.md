@@ -120,6 +120,18 @@ uvicorn app.main:app --reload --port 8000
   `/costos/proveedores`, `/costos/compras`), matching
   `panacea-front`'s existing `<host>/costos/...` base path.
 
+## Insumos: precio, presentación y stock
+
+`/costos/insumos` keeps these numbers per insumo separate
+(`separar-precio-insumo-del-stock`, migration `0035`):
+
+| Field | Meaning |
+|---|---|
+| `precio` | Price of the purchase presentation (e.g. one 25,000 g bag), not of one unit |
+| `presentacion_cantidad` | How many units of `unidad_medida` that presentation holds. Must be > 0. On `POST`, if omitted, `cantidad` is used when > 0 (older clients send the presentation as `cantidad`); on `PUT`, if omitted, it is kept |
+| `precio_unitario` | Read-only: `precio / presentacion_cantidad`, or `null` without a presentation. Every cost calculation uses this |
+| `cantidad` | Stock only. Edited by hand; no cost calculation reads it |
+
 ## Compras / Tesorería / Órdenes de Compra (redesign-cuenta-corriente-proveedor)
 
 Normalized replacement for the old flat `costos_cuentacorrienteproveedor`

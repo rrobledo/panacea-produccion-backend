@@ -28,6 +28,8 @@ async def _make_producto(session, **overrides):
 async def _make_insumo(session, **overrides):
     defaults = dict(nombre="Harina", unidad_medida="KG", cantidad=1, precio=1000)
     defaults.update(overrides)
+    # Como antes de 0035: si el test no dice otra cosa, la presentación es la cantidad.
+    defaults.setdefault("presentacion_cantidad", defaults["cantidad"])
     insumo = Insumos(**defaults)
     session.add(insumo)
     await session.commit()
@@ -242,3 +244,53 @@ async def test_precio_productos_uses_current_month_plan_and_articulos_final(clie
     assert rows[producto.id]["precio_va"] == 150
     assert rows[producto.id]["plan"] == 42
     assert response.json()[-1]["producto_nombre"] == "TOTALES"
+
+
+async def test_costo_mp_usa_el_precio_unitario(client, session):
+    # Ejemplo del spec: 6000 GR de un insumo de $45000 por 25000 GR = $10800.
+    producto = await _make_producto(session, nombre="Pan MP", lote_produccion=100)
+    harina = await _make_insumo(
+        session, nombre="Harina", unidad_medida="GR", cantidad=18000, presentacion_cantidad=25000, precio=45000
+    )
+    await client.post(f"/costos/productos/{producto.id}/costos", json={"insumo": harina.id, "cantidad": 6000})
+
+    body = (await client.get(f"/costos/costos_materia_prima/{producto.id}")).json()
+
+    assert body["detalle_costo"][0]["costo_individual"] == 10800
+    assert body["costo_lote_mp"] == 10800
+    assert body["pendientes_costeo"] == []
+
+
+async def test_costo_mp_no_depende_del_stock(client, session):
+    producto = await _make_producto(session, nombre="Pan Stock", lote_produccion=100)
+    harina = await _make_insumo(
+        session, nombre="Harina", unidad_medida="GR", cantidad=18000, presentacion_cantidad=25000, precio=45000
+    )
+    await client.post(f"/costos/productos/{producto.id}/costos", json={"insumo": harina.id, "cantidad": 6000})
+    antes = (await client.get(f"/costos/costos_materia_prima/{producto.id}")).json()
+
+    harina.cantidad = 3
+    await session.commit()
+    despues = (await client.get(f"/costos/costos_materia_prima/{producto.id}")).json()
+
+    assert despues["costo_lote_mp"] == antes["costo_lote_mp"] == 10800
+
+
+async def test_insumo_sin_presentacion_cuesta_cero_y_queda_pendiente(client, session):
+    producto = await _make_producto(session, nombre="Pan Pendiente", lote_produccion=100)
+    harina = await _make_insumo(
+        session, nombre="Harina", unidad_medida="GR", cantidad=18000, presentacion_cantidad=25000, precio=45000
+    )
+    sal = await _make_insumo(session, nombre="Sal", unidad_medida="GR", cantidad=0, presentacion_cantidad=None, precio=500)
+    await client.post(f"/costos/productos/{producto.id}/costos", json={"insumo": harina.id, "cantidad": 6000})
+    await client.post(f"/costos/productos/{producto.id}/costos", json={"insumo": sal.id, "cantidad": 100})
+
+    response = await client.get(f"/costos/costos_materia_prima/{producto.id}")
+
+    assert response.status_code == 200
+    body = response.json()
+    detalle = {d["insumo_nombre"]: d for d in body["detalle_costo"]}
+    assert detalle["Sal"]["costo_individual"] == 0
+    assert detalle["Harina"]["costo_individual"] == 10800
+    assert body["costo_lote_mp"] == 10800
+    assert any("Sal" in p for p in body["pendientes_costeo"])

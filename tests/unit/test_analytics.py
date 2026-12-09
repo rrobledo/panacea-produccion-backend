@@ -145,6 +145,32 @@ async def test_insumos_by_month_weekly_and_monthly_totals(client, session):
     assert any(r["insumo"] == "Total" for r in monthly.json())
 
 
+async def test_insumos_by_month_costea_con_el_precio_unitario(client, session):
+    # 6000 g por lote de 10, plan 10 y prod 5: 6000 g planeados y 3000 usados,
+    # a 45000 / 25000 = 1,8 el gramo. El stock (3) no interviene.
+    producto = await _make_producto(session, nombre="Pan PU", lote_produccion=10)
+    insumo = await _make_insumo(
+        session, nombre="Harina PU", unidad_medida="GR", cantidad=3, presentacion_cantidad=25000, precio=45000
+    )
+    session.add(Costos(producto_id=producto.id, insumo_id=insumo.id, cantidad=6000))
+    await session.execute(
+        text(
+            "INSERT INTO costos_programacion (responsable, plan, prod, producto_id, fecha) "
+            "VALUES ('Todos', 10, 5, :pid, :fecha)"
+        ),
+        {"pid": producto.id, "fecha": date(2026, 7, 10)},
+    )
+    await session.commit()
+
+    monthly = await client.get(
+        "/costos/get_insumos_by_month", params={"anio": 2026, "mes": 7, "by_week": "no"}
+    )
+
+    fila = next(r for r in monthly.json() if r["insumo"] == "Harina PU")
+    assert float(fila["plan_precio"]) == 10800
+    assert float(fila["usado_precio"]) == 5400
+
+
 async def _make_insumo(session, **overrides):
     defaults = dict(nombre="Harina", unidad_medida="KG", cantidad=1, precio=100)
     defaults.update(overrides)
