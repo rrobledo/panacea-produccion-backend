@@ -271,6 +271,7 @@ async def get_precio_productos(
         select p.id as producto_id,
                p.prioridad as prioridad,
                p.nombre as producto_nombre,
+               p.naturaleza as naturaleza,
                (select af.nombre
                  from costos_productosref cp
                     join articulos_final af
@@ -319,6 +320,7 @@ async def get_precio_productos(
         )
         select producto_id,
                producto_nombre,
+               naturaleza,
                articulo_va,
                articulo_cp,
                case
@@ -531,6 +533,9 @@ async def get_precios_sugeridos(session: AsyncSession, periodo: date | None = No
             "producto_id": producto.id,
             "producto_nombre": producto.nombre,
             "categoria": producto.categoria,
+            # Para filtrar los intermedios en pantalla, sin sacarlos del
+            # cierre (detalle-costo-capas-producto-final D6).
+            "naturaleza": producto.naturaleza,
             **{k: cost[k] for k in (
                 "costo_unitario_mp", "costo_unitario_empaque", "costo_unitario_merma",
                 "costo_unitario_mo", "costo_unitario_fab", "costo_unitario_fabrica",

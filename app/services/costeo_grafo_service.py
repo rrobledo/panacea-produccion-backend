@@ -58,6 +58,16 @@ class CostoArticulo:
     insumos: dict[int, dict] = field(default_factory=dict)
     mano_obra_anidada: float = 0.0
     cif_anidado: float = 0.0
+    naturaleza: str = ""
+    # Lo que consume el proceso, en el orden de sus líneas, para armar el árbol
+    # de costo (detalle-costo-capas-producto-final D1). Importes y cantidades
+    # por lote del proceso, antes del reparto conjunto:
+    #   {"tipo": "INSUMO", "id", "nombre", "categoria", "cantidad", "unidad", "importe"}
+    #   {"tipo": "SEMIELABORADO", "cantidad", "unidad", "costo": CostoArticulo}
+    componentes: list[dict] = field(default_factory=list)
+    # Parte del proceso que le toca a este artículo cuando sale con
+    # coproductos; 1 si es la única salida.
+    proporcion_conjunta: float = 1.0
 
     def _sumar_insumo(self, insumo_id: int, nombre: str, categoria: str, importe: float, cantidad: float) -> None:
         fila = self.insumos.setdefault(
@@ -117,7 +127,8 @@ async def costo_de_articulo(
         return CostoArticulo(articulo_id=articulo_id, nombre="", unidad_base="", pendientes=["No existe"])
 
     costo = CostoArticulo(
-        articulo_id=producto.id, nombre=producto.nombre, unidad_base=producto.unidad_base
+        articulo_id=producto.id, nombre=producto.nombre, unidad_base=producto.unidad_base,
+        naturaleza=producto.naturaleza or "",
     )
     if _profundidad > PROFUNDIDAD_MAXIMA:
         costo.pendientes.append("El grafo encadena más procesos de los que el cálculo recorre")
@@ -175,6 +186,10 @@ async def costo_de_articulo(
             costo.detalle.append(
                 {"tipo": "INSUMO", "nombre": nombre, "cantidad": linea.cantidad, "importe": round(importe, 2)}
             )
+            costo.componentes.append({
+                "tipo": "INSUMO", "id": linea.insumo_id, "nombre": nombre, "categoria": categoria,
+                "cantidad": linea.cantidad, "unidad": linea.unidad, "importe": importe,
+            })
         elif linea.producto_id:
             # Un semielaborado: su costo entra ya calculado, no se aplana a
             # insumos. Es lo que hace que cambiar el precio de la harina
@@ -197,6 +212,9 @@ async def costo_de_articulo(
                     "cantidad": linea.cantidad, "importe": round(importe, 2),
                 }
             )
+            costo.componentes.append(
+                {"tipo": "SEMIELABORADO", "cantidad": linea.cantidad, "unidad": linea.unidad, "costo": interno}
+            )
         costo.minutos_mano_obra += linea.minutos_directos or 0
 
     costo.minutos_mano_obra += await _minutos_operario(session, proceso, proceso.lote_referencia)
@@ -212,6 +230,7 @@ async def costo_de_articulo(
         peso_util = sum(_peso_de_salida(linea) for linea in salidas)
         peso_propio = _peso_de_salida(salida)
         proporcion = peso_propio / peso_util if peso_util else 0
+        costo.proporcion_conjunta = proporcion
         costo.costo_insumos *= proporcion
         costo.costo_mano_obra *= proporcion
         costo.costo_cif *= proporcion

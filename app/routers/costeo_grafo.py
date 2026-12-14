@@ -12,7 +12,8 @@ from app.schemas.costeo_grafo import (
     CostoArticuloRead,
     DesvioMermaRead,
 )
-from app.services import costeo_grafo_service, desvio_merma_service, mano_obra_service
+from app.services import costeo_arbol_service, costeo_grafo_service, desvio_merma_service, mano_obra_service
+from app.services.mano_obra_service import parse_periodo
 
 router = APIRouter(tags=["costeo-grafo"])
 
@@ -75,6 +76,13 @@ async def costeo_de_articulo(articulo_id: int, session: AsyncSession = Depends(g
     # insumos, así que cambiar el precio de la harina recostea solo todo lo que
     # consume esa masa.
     return CostoArticuloRead.from_costo(await costeo_grafo_service.costo_de_articulo(session, articulo_id))
+
+
+@router.get("/costeo-grafo/{producto_id}/arbol")
+async def arbol_de_costo(producto_id: int, periodo: str | None = None, session: AsyncSession = Depends(get_session)):
+    """Árbol de costo por capas de un producto en un mes, con los totales del
+    reporte (detalle-costo-capas-producto-final D5)."""
+    return await costeo_arbol_service.arbol_del_mes(session, producto_id, parse_periodo(periodo))
 
 
 @router.get("/desvio-merma", response_model=list[DesvioMermaRead])
