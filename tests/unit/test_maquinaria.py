@@ -377,3 +377,33 @@ async def test_borrar_una_maquina_usada_por_una_orden_es_rechazado(client, sessi
 
     assert response.status_code == 422
     assert "BAJA" in response.json()["detail"]
+
+
+def test_el_horno_en_bandejas_cuenta_las_piezas_que_entran_en_cada_una():
+    from app.models.maquinaria import ProcesoOperacion
+    horno = Maquina(nombre="Horno", tipo="HORNO", capacidad=15, capacidad_unidad="BANDEJAS",
+                    minutos_setup=10, minutos_limpieza=10)
+    operacion = ProcesoOperacion(nombre="Horneado", maquina_tipo="HORNO", minutos_por_bacha=30,
+                                 unidades_por_bandeja=56)
+
+    # 15 × 56 = 840 piezas por hornada.
+    assert maquinaria_service.minutos_de_operacion(operacion, horno, 250, unidades=250) == (1, 50)
+    assert maquinaria_service.minutos_de_operacion(operacion, horno, 841, unidades=841) == (2, 90)
+    operacion.unidades_por_bandeja = None
+    assert maquinaria_service.minutos_de_operacion(operacion, horno, 250, unidades=250)[0] == 17
+
+
+async def test_las_unidades_por_bandeja_se_guardan_con_la_etapa(client, session):
+    from app.models.maquinaria import ProcesoOperacion
+    pan = await _make_producto(session, codigo="UB1", nombre="Medialunas")
+    respuesta = await client.post("/costos/procesos", json={
+        "codigo": "COC-UB", "nombre": "Cocción", "tipo": "TRANSFORMACION", "responsable": "Panaderia",
+        "lote_referencia": 250, "lote_unidad": "UN", "lote_minimo": None, "lote_multiplo": None,
+        "minutos_setup": 0, "vigente_desde": FECHA.isoformat(),
+        "lineas": [{"rol": "SALIDA", "producto_id": pan.id, "cantidad": 250, "unidad": "UN", "orden": 0}],
+        "operaciones": [{"orden": 0, "nombre": "Horneado", "maquina_tipo": "HORNO",
+                         "minutos_por_bacha": 30, "unidades_por_bandeja": 56}],
+    })
+    assert respuesta.status_code == 201, respuesta.text
+    assert respuesta.json()["operaciones"][0]["unidades_por_bandeja"] == 56
+    assert (await session.execute(select(ProcesoOperacion))).scalars().one().unidades_por_bandeja == 56

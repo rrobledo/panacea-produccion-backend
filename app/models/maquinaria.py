@@ -51,6 +51,9 @@ class ProcesoOperacion(Base):
     capacidad_minima: Mapped[float | None] = mapped_column(Float, default=None)
     minutos_por_bacha: Mapped[int] = mapped_column(Integer, default=0)
     minutos_por_unidad: Mapped[float] = mapped_column(Float, default=0)
+    # Cuántas piezas entran en una bandeja: traduce a piezas la capacidad de
+    # una máquina que se mide en bandejas.
+    unidades_por_bandeja: Mapped[float | None] = mapped_column(Float, default=None)
     requiere_operario: Mapped[bool] = mapped_column(Boolean, default=True)
     puede_solapar: Mapped[bool] = mapped_column(Boolean, default=False)
 

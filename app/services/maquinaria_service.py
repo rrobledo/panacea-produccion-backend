@@ -171,12 +171,18 @@ def minutos_de_operacion(
     `cantidad` va en la unidad del lote y decide las bachas; `kilos` es su peso,
     y la reemplaza en las máquinas que se miden en kilos: 250 medialunas de 80 g
     son 20 kg de sobadora, no 250. `unidades` son las piezas que salen de ella,
-    para `minutos_por_unidad`. Sin esos datos se usa `cantidad`.
+    para `minutos_por_unidad` y para las bandejas si la etapa dice cuántas
+    entran en cada una. Sin esos datos se usa `cantidad`.
     """
     # Los `or 0` no son decoración: los defaults de columna sólo se aplican al
     # persistir, así que una operación recién construida en memoria llega con
     # los enteros en None.
-    bachas = calcular_bachas(_cantidad_para(maquina, cantidad, kilos), maquina.capacidad) if maquina else 1
+    if maquina is None:
+        bachas = 1
+    elif maquina.capacidad_unidad == "BANDEJAS" and operacion.unidades_por_bandeja and unidades is not None:
+        bachas = calcular_bachas(unidades, maquina.capacidad * operacion.unidades_por_bandeja)
+    else:
+        bachas = calcular_bachas(_cantidad_para(maquina, cantidad, kilos), maquina.capacidad)
     bachas = max(bachas, 1)
     minutos = bachas * ((maquina.minutos_setup or 0) if maquina else 0)
     minutos += bachas * (operacion.minutos_por_bacha or 0)

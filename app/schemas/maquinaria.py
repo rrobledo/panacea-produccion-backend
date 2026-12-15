@@ -1,6 +1,6 @@
 from datetime import date
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class MaquinaBase(BaseModel):
@@ -38,6 +38,7 @@ class ProcesoOperacionBase(BaseModel):
     capacidad_minima: float | None = None
     minutos_por_bacha: int = 0
     minutos_por_unidad: float = 0
+    unidades_por_bandeja: float | None = Field(default=None, gt=0)
     requiere_operario: bool = True
     puede_solapar: bool = False
 

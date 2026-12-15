@@ -43,6 +43,7 @@ CREATE TABLE IF NOT EXISTS procesos_proceso_operacion (
     capacidad_minima DOUBLE PRECISION,
     minutos_por_bacha INTEGER NOT NULL DEFAULT 0,
     minutos_por_unidad DOUBLE PRECISION NOT NULL DEFAULT 0,
+    unidades_por_bandeja DOUBLE PRECISION CHECK (unidades_por_bandeja > 0),
     -- La cámara ocupa máquina 90 minutos y no consume operario. Sin esta
     -- distinción el costo de mano de obra se infla y la capacidad del día se
     -- subestima, las dos cosas a la vez.

@@ -239,6 +239,7 @@ def _operaciones_de(payload: ProcesoWrite, proceso_id: int) -> list[ProcesoOpera
             capacidad_minima=operacion.capacidad_minima,
             minutos_por_bacha=operacion.minutos_por_bacha,
             minutos_por_unidad=operacion.minutos_por_unidad,
+            unidades_por_bandeja=operacion.unidades_por_bandeja,
             requiere_operario=operacion.requiere_operario,
             puede_solapar=operacion.puede_solapar,
         )
