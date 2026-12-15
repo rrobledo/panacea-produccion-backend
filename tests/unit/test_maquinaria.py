@@ -212,6 +212,48 @@ async def test_la_orden_resuelve_sus_operaciones_al_emitirse(client, session, mo
     assert operaciones[0].minutos == 61
 
 
+async def _con_minutos_por_unidad(session, minutos):
+    from app.models.maquinaria import ProcesoOperacion
+    operacion = (await session.execute(select(ProcesoOperacion))).scalars().one()
+    operacion.minutos_por_unidad = minutos
+    await session.commit()
+
+
+async def test_los_minutos_por_unidad_de_la_orden_cuentan_bollos_y_no_kilos(client, session, motor_grafo):
+    await _escenario_con_operaciones(client, session)
+    await _con_minutos_por_unidad(session, 1)
+
+    await client.post("/costos/ordenes-produccion/generar", json={"fecha": FECHA.isoformat()})
+
+    operacion = (await session.execute(select(OrdenOperacion))).scalars().one()
+    # Las bachas siguen saliendo de los 162 kg; el minuto por unidad, de los
+    # 100 panes pedidos: 61 + 100, no 61 + 162.
+    assert operacion.bachas == 3
+    assert operacion.minutos == 161
+
+
+async def test_el_aviso_de_capacidad_cuenta_bollos_y_no_kilos(client, session, motor_grafo):
+    await _escenario_con_operaciones(client, session)
+    # 61 + 100 × 2,5 = 311 min entran en el turno de 360; con 162 kg serían 466.
+    await _con_minutos_por_unidad(session, 2.5)
+
+    response = await client.post("/costos/ordenes-produccion/preview", json={"fecha": FECHA.isoformat()})
+
+    assert response.json()["avisos_capacidad"] == []
+
+
+def test_las_piezas_incluyen_el_sobrante_solo_si_el_proceso_hace_el_producto():
+    from app.services.explosion_service import ProcesoPlan, RamaPlan
+
+    def plan(bollos, **campos):
+        rama = RamaPlan(1, 1, "Pan", 100, 100, masa=50, bollos=bollos, gramaje_g=None)
+        return ProcesoPlan(proceso=None, responsable="", ramas=[rama], requerido=50, lote_a_producir=75, **campos)
+
+    assert plan(100).piezas == 150
+    assert plan(100, articulo_entrada_id=7).piezas == 100
+    assert plan(None).piezas is None
+
+
 async def test_sin_maquina_que_sirva_la_orden_se_emite_igual(client, session, motor_grafo):
     div, pan = await _escenario_con_operaciones(client, session)
     maquina = (await session.execute(select(Maquina))).scalars().one()

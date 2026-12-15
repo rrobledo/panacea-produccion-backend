@@ -26,7 +26,7 @@ from app.models.maquinaria import (
     ProcesoOperacion,
 )
 from app.models.ordenes_produccion import OrdenProduccion
-from app.models.procesos import Proceso
+from app.models.procesos import ROLES_SALIDA, Proceso
 
 # Horas del turno cuando la máquina no declara ventana horaria.
 HORAS_TURNO_POR_DEFECTO = 6.0
@@ -128,19 +128,55 @@ def calcular_bachas(cantidad: float, capacidad: float) -> int:
     return int(veces.to_integral_value(rounding="ROUND_CEILING"))
 
 
+def kilos_de_lote(proceso: Proceso, cantidad: float) -> float | None:
+    """Cuánto pesa `cantidad`, que va en la unidad del lote del proceso.
+
+    Un lote en unidades se pasa a kilos con el gramaje de sus salidas o, si la
+    línea no lo tiene, con el peso unitario del producto. Con varias salidas es
+    el peso promedio según lo que declara cada una. None si falta algún peso.
+    """
+    if (proceso.lote_unidad or "").upper() != "UN":
+        return cantidad
+    salidas = [linea for linea in proceso.lineas if linea.rol in ROLES_SALIDA]
+    pesos = [
+        linea.gramaje_g or (linea.producto.peso_unitario_g if linea.producto else None) for linea in salidas
+    ]
+    if not pesos or not all(pesos):
+        return None
+    if len(pesos) == 1:
+        return cantidad * pesos[0] / 1000
+    piezas = sum(linea.cantidad or 0 for linea in salidas)
+    if not piezas:
+        return None
+    gramos = sum((linea.cantidad or 0) * peso for linea, peso in zip(salidas, pesos))
+    return cantidad * gramos / piezas / 1000
+
+
+def _cantidad_para(maquina: Maquina, cantidad: float, kilos: float | None) -> float:
+    """La cantidad en la unidad de la máquina, cuando se puede convertir."""
+    if kilos is not None and maquina.capacidad_unidad in ("KG", "KG_HORA"):
+        return kilos
+    return cantidad
+
+
 def minutos_de_operacion(
-    operacion: ProcesoOperacion, maquina: Maquina, cantidad: float, unidades: float | None = None
+    operacion: ProcesoOperacion,
+    maquina: Maquina,
+    cantidad: float,
+    unidades: float | None = None,
+    kilos: float | None = None,
 ) -> tuple[int, int]:
     """(bachas, minutos) de una operación sobre una cantidad dada.
 
-    `cantidad` va en la unidad del lote y decide las bachas. `unidades` son las
-    piezas que salen de ella, para `minutos_por_unidad`; sin el dato se usa
-    `cantidad`.
+    `cantidad` va en la unidad del lote y decide las bachas; `kilos` es su peso,
+    y la reemplaza en las máquinas que se miden en kilos: 250 medialunas de 80 g
+    son 20 kg de sobadora, no 250. `unidades` son las piezas que salen de ella,
+    para `minutos_por_unidad`. Sin esos datos se usa `cantidad`.
     """
     # Los `or 0` no son decoración: los defaults de columna sólo se aplican al
     # persistir, así que una operación recién construida en memoria llega con
     # los enteros en None.
-    bachas = calcular_bachas(cantidad, maquina.capacidad) if maquina else 1
+    bachas = calcular_bachas(_cantidad_para(maquina, cantidad, kilos), maquina.capacidad) if maquina else 1
     bachas = max(bachas, 1)
     minutos = bachas * ((maquina.minutos_setup or 0) if maquina else 0)
     minutos += bachas * (operacion.minutos_por_bacha or 0)
@@ -180,7 +216,11 @@ async def operaciones_de_proceso(session: AsyncSession, proceso_id: int) -> list
 
 
 async def construir_operaciones_de_orden(
-    session: AsyncSession, proceso_id: int | None, cantidad: float
+    session: AsyncSession,
+    proceso_id: int | None,
+    cantidad: float,
+    unidades: float | None = None,
+    kilos: float | None = None,
 ) -> list[OrdenOperacion]:
     """Resuelve las operaciones de una orden al emitirla (task 6.7)."""
     if not proceso_id:
@@ -188,7 +228,7 @@ async def construir_operaciones_de_orden(
     resultado: list[OrdenOperacion] = []
     for operacion in await operaciones_de_proceso(session, proceso_id):
         maquina = await resolver_maquina(session, operacion.maquina_tipo, operacion.capacidad_minima)
-        bachas, minutos = minutos_de_operacion(operacion, maquina, cantidad)
+        bachas, minutos = minutos_de_operacion(operacion, maquina, cantidad, unidades, kilos)
         resultado.append(
             OrdenOperacion(
                 proceso_operacion_id=operacion.id,
@@ -301,9 +341,11 @@ async def avisos_de_capacidad(session: AsyncSession, fecha: date, previews) -> l
         if not proceso_id:
             continue
         cantidad = float(getattr(preview, "lote_producido", 0) or 0)
+        unidades = getattr(preview, "piezas", None)
+        kilos = getattr(preview, "kilos", None)
         for operacion in await operaciones_de_proceso(session, proceso_id):
             maquina = await resolver_maquina(session, operacion.maquina_tipo, operacion.capacidad_minima)
-            _bachas, minutos = minutos_de_operacion(operacion, maquina, cantidad)
+            _bachas, minutos = minutos_de_operacion(operacion, maquina, cantidad, unidades, kilos)
             acumulado[operacion.maquina_tipo] = acumulado.get(operacion.maquina_tipo, 0) + minutos / 60
             capacidad.setdefault(operacion.maquina_tipo, 0)
 
@@ -337,10 +379,12 @@ async def advertencia_de_lote(session: AsyncSession, proceso: Proceso) -> str | 
     if maquina is None or maquina.capacidad <= 0:
         return None
 
-    bachas = calcular_bachas(proceso.lote_referencia, maquina.capacidad)
+    kilos = kilos_de_lote(proceso, proceso.lote_referencia)
+    lote = _cantidad_para(maquina, proceso.lote_referencia, kilos)
+    bachas = calcular_bachas(lote, maquina.capacidad)
     if bachas == 0:
         return None
-    ultima = proceso.lote_referencia - (bachas - 1) * maquina.capacidad
+    ultima = lote - (bachas - 1) * maquina.capacidad
     if abs(ultima - maquina.capacidad) < 0.001:
         return None
     return (

@@ -98,13 +98,16 @@ async def _minutos_operario(
     se infla y la capacidad del día se subestima, las dos cosas a la vez.
     """
     total = 0.0
+    kilos = maquinaria_service.kilos_de_lote(proceso, cantidad)
     for operacion in await maquinaria_service.operaciones_de_proceso(session, proceso.id):
         if not operacion.requiere_operario:
             continue
         maquina = await maquinaria_service.resolver_maquina(
             session, operacion.maquina_tipo, operacion.capacidad_minima
         )
-        _bachas, minutos = maquinaria_service.minutos_de_operacion(operacion, maquina, cantidad, unidades)
+        _bachas, minutos = maquinaria_service.minutos_de_operacion(
+            operacion, maquina, cantidad, unidades, kilos
+        )
         total += minutos
     return total
 

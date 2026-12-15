@@ -13,6 +13,7 @@ from sqlalchemy import select
 
 from app.config import get_settings
 from app.models.insumos import Insumos
+from app.models.maquinaria import Maquina, OrdenOperacion, ProcesoOperacion
 from app.models.ordenes_produccion import OrdenProduccion, OrdenProduccionProductoLinea
 from app.models.procesos import Proceso, ProcesoLinea
 from app.models.productos import Costos, Productos
@@ -340,3 +341,73 @@ async def test_una_rama_sin_gramaje_se_reporta_como_pendiente(client, session, m
     # Sin gramaje no hay orden que generar, y el preview dice por qué en vez de
     # devolver una cantidad inventada.
     assert response.json()["ordenes"] == []
+
+
+# ── Lote en unidades que parte una masa en kilos (medialunas) ───────────────
+
+async def _escenario_medialunas(session):
+    harina = await _make_insumo(session, nombre="Harina")
+    margarina = await _make_insumo(session, nombre="Margarina")
+    masa = await _make_producto(session, codigo="MM", nombre="Masa", is_producto=False,
+                                naturaleza="SEMIELABORADO", unidad_base="KG", vendible=False)
+    crudas = await _make_producto(session, codigo="MC", nombre="Medialunas Crudas", peso_unitario_g=80)
+    cocidas = await _make_producto(session, codigo="MD", nombre="Medialunas", peso_unitario_g=80)
+    await _make_proceso(session, "ELAB-MM", "ELABORACION", 20, [
+        dict(rol="ENTRADA", insumo_id=harina.id, cantidad=10, unidad="KG", orden=0),
+        dict(rol="SALIDA", producto_id=masa.id, cantidad=20, unidad="KG", orden=1),
+    ])
+    elaboracion = await _make_proceso(session, "ELAB-MC", "TRANSFORMACION", 250, [
+        dict(rol="ENTRADA", insumo_id=margarina.id, cantidad=5, unidad="KG", orden=0),
+        dict(rol="ENTRADA", producto_id=masa.id, cantidad=20, unidad="KG", orden=1),
+        dict(rol="SALIDA", producto_id=crudas.id, cantidad=250, unidad="UN", gramaje_g=80, orden=2),
+    ], unidad="UN")
+    coccion = await _make_proceso(session, "COC-MC", "TRANSFORMACION", 250, [
+        dict(rol="ENTRADA", producto_id=crudas.id, cantidad=250, unidad="UN", orden=0),
+        dict(rol="SALIDA", producto_id=cocidas.id, cantidad=250, unidad="UN", gramaje_g=80, orden=1),
+    ], unidad="UN")
+    session.add(Maquina(codigo="SO", nombre="Sobadora", tipo="SOBADORA", capacidad=2, capacidad_unidad="KG",
+                        minutos_setup=0, minutos_limpieza=0, tarifa_hora=0, area="Todos", estado="ACTIVA"))
+    for proceso in (elaboracion, coccion):
+        session.add(ProcesoOperacion(proceso_id=proceso.id, nombre="Sobado", maquina_tipo="SOBADORA",
+                                     minutos_por_bacha=3, minutos_por_unidad=0, requiere_operario=True, orden=0))
+    await session.commit()
+    return harina, margarina, masa, crudas, cocidas
+
+
+async def test_programar_crudas_pide_la_margarina_del_lote_entero(client, session, motor_grafo):
+    harina, margarina, _masa, crudas, _cocidas = await _escenario_medialunas(session)
+    await _programar(session, crudas, 250)
+
+    response = await client.post("/costos/ordenes-produccion/preview", json={"fecha": FECHA.isoformat()})
+
+    orden = response.json()["ordenes"][0]
+    assert {i["insumo_id"]: i["cantidad"] for i in orden["insumos"]} == {harina.id: 10, margarina.id: 5}
+    # Se planifica en kilos de masa, aunque el lote esté en unidades.
+    assert (orden["lote_producido"], orden["lote_unidad"]) == (20, "KG")
+
+    resultado = await explosion_service.explotar_demanda(session, {crudas.id: 250})
+    assert resultado.insumos == {harina.id: 10, margarina.id: 5}
+
+
+async def test_las_bachas_de_la_orden_salen_del_peso(client, session, motor_grafo):
+    *_, crudas, cocidas = await _escenario_medialunas(session)
+    await _programar(session, crudas, 250)
+    await _programar(session, cocidas, 250)
+
+    await client.post("/costos/ordenes-produccion/generar", json={"fecha": FECHA.isoformat()})
+
+    operaciones = (await session.execute(select(OrdenOperacion))).scalars().all()
+    # Las dos órdenes mueven 20 kg: 10 pasadas de 2 kg cada una.
+    assert [(o.bachas, o.minutos) for o in operaciones] == [(10, 30), (10, 30)]
+
+
+async def test_con_gramaje_y_entrada_en_unidades_se_piden_unidades(client, session, motor_grafo):
+    _harina, margarina, _masa, crudas, cocidas = await _escenario_medialunas(session)
+    await _programar(session, cocidas, 250)
+
+    response = await client.post("/costos/ordenes-produccion/preview", json={"fecha": FECHA.isoformat()})
+
+    orden = response.json()["ordenes"][0]
+    assert orden["producto_base_id"] == crudas.id
+    assert (orden["lote_producido"], orden["lote_unidad"]) == (250, "UN")
+    assert {i["insumo_id"]: i["cantidad"] for i in orden["insumos"]} == {margarina.id: 5}

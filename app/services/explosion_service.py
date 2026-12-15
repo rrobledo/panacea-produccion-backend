@@ -96,6 +96,29 @@ def _consumo_de_la_rama(
     return cantidad_pedida / rendimiento / merma
 
 
+def _es_lote_en_unidades(proceso: Proceso) -> bool:
+    return (proceso.lote_unidad or "").upper() == "UN"
+
+
+def _lote_en_unidad_de_consumo(proceso: Proceso, producto: Productos, linea: ProcesoLinea) -> float:
+    """El lote en la misma unidad que devuelve `_consumo_de_la_rama`.
+
+    Para un producto contado por unidad ese consumo son kilos: contra un lote
+    de 250 unidades hay que comparar lo que pesan, no 250.
+    """
+    if _es_lote_en_unidades(proceso) and producto.unidad_base == "UN" and linea.gramaje_g:
+        return proceso.lote_referencia * linea.gramaje_g / 1000
+    return proceso.lote_referencia
+
+
+def _consume_kilos(proceso: Proceso) -> bool:
+    """Si lo que el proceso parte se mide en kilos; sin semielaborado, el lote."""
+    entrada = next((linea for linea in proceso.lineas if linea.rol == "ENTRADA" and linea.producto_id), None)
+    if entrada is not None and entrada.producto is not None:
+        return entrada.producto.unidad_base != "UN"
+    return not _es_lote_en_unidades(proceso)
+
+
 async def explotar_demanda(
     session: AsyncSession, demanda: dict[int, float]
 ) -> ExplosionResultado:
@@ -137,7 +160,8 @@ async def explotar_demanda(
                         f"'{producto.nombre}' se cuenta por unidad y su línea no tiene gramaje cargado"
                     )
                     continue
-                escala = consumo / proceso.lote_referencia if proceso.lote_referencia else None
+                lote = _lote_en_unidad_de_consumo(proceso, producto, linea)
+                escala = consumo / lote if lote else None
             elif linea.cantidad:
                 # Proceso 1:1 del modelo viejo: la salida declara cuánto rinde
                 # un lote, así que la escala sale de la regla de tres directa.
@@ -200,7 +224,7 @@ async def demanda_de_la_fecha(session: AsyncSession, fecha: date) -> dict[int, f
 
 from decimal import ROUND_HALF_UP, Decimal  # noqa: E402
 
-from app.services import stock_service  # noqa: E402
+from app.services import maquinaria_service, stock_service  # noqa: E402
 
 
 @dataclass
@@ -229,10 +253,38 @@ class ProcesoPlan:
     desde_stock: float = 0.0
     lote_a_producir: float = 0.0
     sobrante: float = 0.0
+    # Unidad de las cuatro cantidades de arriba. No siempre es la del lote: un
+    # lote de 250 unidades que parte una masa se planifica en kilos de masa.
+    unidad: str = "KG"
+    # Cuántos lotes del proceso piden las ramas.
+    lotes: float = 0.0
     insumos: dict[int, float] = field(default_factory=dict)
     # El artículo intermedio que este proceso consume, si consume alguno.
     articulo_entrada_id: int | None = None
     pendientes: list[str] = field(default_factory=list)
+
+    @property
+    def kilos(self) -> float | None:
+        """Peso de `lote_a_producir`, o None si no se puede saber."""
+        if self.unidad == "KG":
+            return self.lote_a_producir
+        return maquinaria_service.kilos_de_lote(self.proceso, self.lote_a_producir)
+
+    @property
+    def piezas(self) -> float | None:
+        """Piezas que pasan por las etapas del proceso, o None si alguna rama no
+        se puede contar.
+
+        Al partir un semielaborado son los bollos pedidos: lo que sobra del lote
+        queda como masa. Si el proceso hace el producto directamente, el sobrante
+        del redondeo también son piezas, y se cuentan.
+        """
+        if not self.ramas or any(rama.bollos is None for rama in self.ramas):
+            return None
+        bollos = float(sum(rama.bollos for rama in self.ramas))
+        if self.articulo_entrada_id is None and self.requerido:
+            return bollos * self.lote_a_producir / self.requerido
+        return bollos
 
 
 def redondear_a_lote(requerido: float, lote_minimo: float | None, lote_multiplo: float | None) -> float:
@@ -307,16 +359,24 @@ async def planificar_ordenes(
         clave = (proceso.id, responsable)
         plan = grupos.get(clave)
         if plan is None:
-            plan = ProcesoPlan(proceso=proceso, responsable=responsable)
+            plan = ProcesoPlan(proceso=proceso, responsable=responsable, unidad=proceso.lote_unidad or "KG")
             grupos[clave] = plan
 
-        if linea.gramaje_g or producto.unidad_base != "UN":
+        # Con lote y entrada en unidades no hay kilos que repartir: el gramaje
+        # no interviene y vale la regla de tres.
+        por_unidades = (
+            producto.unidad_base == "UN" and _es_lote_en_unidades(proceso) and not _consume_kilos(proceso)
+        )
+        lote = proceso.lote_referencia
+        if not por_unidades and (linea.gramaje_g or producto.unidad_base != "UN"):
             consumo = _consumo_de_la_rama(cantidad, producto, linea)
             if consumo is None:
                 plan.pendientes.append(
                     f"'{producto.nombre}' se cuenta por unidad y su línea no tiene gramaje cargado"
                 )
                 continue
+            lote = _lote_en_unidad_de_consumo(proceso, producto, linea)
+            plan.unidad = "KG"
         elif linea.cantidad:
             # Proceso 1:1 heredado del modelo viejo: la salida declara cuánto
             # rinde un lote, así que la regla de tres es directa.
@@ -340,6 +400,7 @@ async def planificar_ordenes(
             )
         )
         plan.requerido += consumo
+        plan.lotes += consumo / lote if lote else 0
 
     for plan in grupos.values():
         await _resolver_lote_e_insumos(session, plan)
@@ -386,8 +447,7 @@ async def _resolver_lote_e_insumos(session: AsyncSession, plan: ProcesoPlan) -> 
 
     # Insumos propios de la partición (relleno, semillas), que escalan con lo
     # que se parte y no con lo que se amasa.
-    escala_propia = plan.requerido / proceso.lote_referencia if proceso.lote_referencia else 0
-    _sumar_insumos(plan, proceso, escala_propia)
+    _sumar_insumos(plan, proceso, plan.lotes)
 
 
 def _sumar_insumos(plan: ProcesoPlan, proceso: Proceso, escala: float) -> None:

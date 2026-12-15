@@ -62,10 +62,10 @@ async def _make_centro(session, nombre="Panaderia", tarifa=4500):
     return centro
 
 
-async def _make_proceso(session, codigo, tipo, lote, lineas, responsable="Panaderia"):
+async def _make_proceso(session, codigo, tipo, lote, lineas, responsable="Panaderia", unidad="KG"):
     proceso = Proceso(
         codigo=codigo, version=1, nombre=f"Proceso {codigo}", tipo=tipo, responsable=responsable,
-        lote_referencia=lote, lote_unidad="KG", minutos_setup=0, vigente_desde=FECHA,
+        lote_referencia=lote, lote_unidad=unidad, minutos_setup=0, vigente_desde=FECHA,
     )
     proceso.lineas = [ProcesoLinea(**linea) for linea in lineas]
     session.add(proceso)
@@ -539,3 +539,37 @@ async def test_los_dos_motores_dan_el_mismo_costo_de_materia_prima(client, sessi
     assert grafo["costeo_por_capas"] is True
     # 10800 / 100 kg = 108 por kilo, en los dos.
     assert clasico["costo_unitario_mp"] == grafo["costo_unitario_mp"] == 108.0
+
+
+# ── Lote en unidades contra máquinas en kilos (medialunas) ──────────────────
+
+async def test_un_lote_en_unidades_ocupa_la_maquina_por_su_peso(session):
+    from app.models.maquinaria import Maquina, ProcesoOperacion
+
+    await _make_centro(session, tarifa=6000)
+    masa = await _make_producto(session, codigo="MM", nombre="Masa", is_producto=False,
+                                naturaleza="SEMIELABORADO", unidad_base="KG", vendible=False)
+    crudas = await _make_producto(session, codigo="MC", nombre="Medialunas Crudas")
+    cocidas = await _make_producto(session, codigo="MD", nombre="Medialunas", peso_unitario_g=80)
+    elaboracion = await _make_proceso(session, "ELAB-MC", "TRANSFORMACION", 250, [
+        dict(rol="ENTRADA", producto_id=masa.id, cantidad=20, unidad="KG", orden=0),
+        dict(rol="SALIDA", producto_id=crudas.id, cantidad=250, unidad="UN", gramaje_g=80, orden=1),
+    ], unidad="UN")
+    coccion = await _make_proceso(session, "COC-MC", "TRANSFORMACION", 250, [
+        dict(rol="ENTRADA", producto_id=crudas.id, cantidad=250, unidad="UN", orden=0),
+        # Sin gramaje en la línea: vale el peso unitario del producto.
+        dict(rol="SALIDA", producto_id=cocidas.id, cantidad=250, unidad="UN", orden=1),
+    ], unidad="UN")
+    session.add(Maquina(codigo="SO", nombre="Sobadora", tipo="SOBADORA", capacidad=2, capacidad_unidad="KG",
+                        minutos_setup=0, minutos_limpieza=0, tarifa_hora=0, area="Todos", estado="ACTIVA"))
+    for proceso in (elaboracion, coccion):
+        session.add(ProcesoOperacion(proceso_id=proceso.id, nombre="Sobado", maquina_tipo="SOBADORA",
+                                     minutos_por_bacha=3, minutos_por_unidad=0, requiere_operario=True, orden=0))
+    await session.commit()
+
+    # 250 × 80 g = 20 kg: 10 pasadas de 2 kg, no 125.
+    costo = await costeo_grafo_service.costo_de_articulo(session, crudas.id)
+    assert costo.minutos_mano_obra == 30
+    assert costo.cantidad_buena == 250
+    assert costo.costo_mano_obra / costo.cantidad_buena == 12
+    assert (await costeo_grafo_service.costo_de_articulo(session, cocidas.id)).minutos_mano_obra == 30

@@ -136,6 +136,10 @@ class OrdenPreview:
     lote_producido: float | None = None
     masa_desde_stock: float | None = None
     sobrante: float | None = None
+    # Para los `minutos_por_unidad` de las etapas; None si no se puede contar.
+    piezas: float | None = None
+    # Peso de `lote_producido`, para las bachas de las máquinas en kilos.
+    kilos: float | None = None
     pendientes: list[str] = field(default_factory=list)
 
 
@@ -427,11 +431,13 @@ async def calcular_ordenes_por_grafo(
                 proceso_id=plan.proceso.id,
                 proceso_version=plan.proceso.version,
                 proceso_nombre=plan.proceso.nombre,
-                lote_unidad=plan.proceso.lote_unidad,
+                lote_unidad=plan.unidad,
                 masa_requerida=round(plan.requerido, 3),
                 lote_producido=round(plan.lote_a_producir, 3),
                 masa_desde_stock=round(plan.desde_stock, 3),
                 sobrante=round(plan.sobrante, 3),
+                piezas=plan.piezas,
+                kilos=plan.kilos,
                 pendientes=plan.pendientes,
             )
         )
@@ -511,7 +517,7 @@ async def generar_ordenes(
         # Las máquinas se resuelven al emitir, no en la receta: la receta dice
         # qué TIPO hace falta y con qué capacidad mínima (design.md D10).
         for operacion in await maquinaria_service.construir_operaciones_de_orden(
-            session, preview.proceso_id, float(preview.lote_producido or 0)
+            session, preview.proceso_id, float(preview.lote_producido or 0), preview.piezas, preview.kilos
         ):
             operacion.orden_id = orden.id
             session.add(operacion)
