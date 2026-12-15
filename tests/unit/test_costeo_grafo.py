@@ -174,6 +174,98 @@ async def test_dos_ramas_con_distinto_tiempo_cuestan_distinto(session):
     assert costo_pebete.costo_total > costo_frances.costo_total
 
 
+async def _division(session, sufijo, salidas, tipo="DIVISION", lote=162):
+    """Una división de `lote` kg de masa en productos por unidad."""
+    masa = await _make_producto(session, codigo=f"M{sufijo}", nombre="Masa", is_producto=False,
+                                naturaleza="SEMIELABORADO", unidad_base="KG", vendible=False)
+    productos = []
+    lineas = [dict(rol="ENTRADA", producto_id=masa.id, cantidad=lote, unidad="KG", orden=0)]
+    for i, salida in enumerate(salidas, start=1):
+        producto = await _make_producto(session, codigo=f"P{sufijo}{i}", nombre=f"Pan {i}", unidad_base="UN")
+        productos.append(producto)
+        lineas.append({"rol": "SALIDA", "cantidad": 0, "unidad": "UN", "orden": i, **salida, "producto_id": producto.id})
+    proceso = await _make_proceso(session, f"DIV-{sufijo}", tipo, lote, lineas)
+    return proceso, productos
+
+
+def _mo_unitaria(costo):
+    return costo.costo_mano_obra / costo.cantidad_buena
+
+
+async def test_el_formado_es_del_lote_de_cada_salida_y_se_reparte_por_unidad(session):
+    await _make_centro(session, tarifa=6000)
+    _, (grande, chico) = await _division(session, "FO", [
+        dict(gramaje_g=360, minutos_directos=90), dict(gramaje_g=180, minutos_directos=180),
+    ])
+
+    costo_grande = await costeo_grafo_service.costo_de_articulo(session, grande.id)
+    costo_chico = await costeo_grafo_service.costo_de_articulo(session, chico.id)
+
+    # Cada uno paga sólo su formado, sobre las piezas de su lote: 450 y 900.
+    assert costo_grande.minutos_mano_obra == 90
+    assert costo_chico.minutos_mano_obra == 180
+    assert round(_mo_unitaria(costo_grande), 4) == round(9000 / 450, 4)
+    assert round(_mo_unitaria(costo_chico), 4) == round(18000 / 900, 4)
+
+
+async def test_los_minutos_por_unidad_cuentan_piezas_y_no_kilos(session):
+    await _make_centro(session, tarifa=6000)
+    proceso, (grande, chico) = await _division(session, "MU", [dict(gramaje_g=360), dict(gramaje_g=180)])
+    session.add(ProcesoOperacion(
+        proceso_id=proceso.id, orden=0, nombre="Formado", maquina_tipo="MESA",
+        minutos_por_bacha=0, minutos_por_unidad=1, requiere_operario=True,
+    ))
+    await session.commit()
+
+    costo_grande = await costeo_grafo_service.costo_de_articulo(session, grande.id)
+    costo_chico = await costeo_grafo_service.costo_de_articulo(session, chico.id)
+
+    # Un minuto a $100 por pieza, pese lo que pese.
+    assert costo_grande.minutos_mano_obra == 450
+    assert round(_mo_unitaria(costo_grande), 4) == 100
+    assert round(_mo_unitaria(costo_chico), 4) == 100
+
+
+async def test_una_cantidad_en_kilos_no_deja_el_costo_por_kilo(session):
+    await _make_centro(session, tarifa=6000)
+    _, (pan,) = await _division(session, "KG", [dict(gramaje_g=360, cantidad=162, unidad="KG", minutos_directos=90)])
+
+    costo = await costeo_grafo_service.costo_de_articulo(session, pan.id)
+
+    assert round(costo.cantidad_buena, 4) == 450
+    assert round(_mo_unitaria(costo), 4) == 20
+
+
+async def test_una_cantidad_en_kilos_sin_gramaje_queda_pendiente(session):
+    await _make_centro(session, tarifa=6000)
+    _, (pan,) = await _division(session, "SG", [dict(cantidad=162, unidad="KG")])
+
+    costo = await costeo_grafo_service.costo_de_articulo(session, pan.id)
+
+    assert costo.cantidad_buena == 0
+    assert any("falta el gramaje" in p for p in costo.pendientes)
+
+
+async def test_el_formado_de_un_coproducto_no_se_reparte_con_los_otros(session):
+    await _make_centro(session, tarifa=6000)
+    proceso, (cuadrado, disco) = await _division(session, "CO", [
+        dict(rol="COPRODUCTO", gramaje_g=100, cantidad=30, minutos_directos=30),
+        dict(rol="COPRODUCTO", gramaje_g=100, cantidad=10),
+    ], tipo="FRACCIONAMIENTO", lote=4)
+    session.add(ProcesoOperacion(
+        proceso_id=proceso.id, orden=0, nombre="Corte", maquina_tipo="MESA",
+        minutos_por_bacha=0, minutos_por_unidad=1, requiere_operario=True,
+    ))
+    await session.commit()
+
+    costo_cuadrado = await costeo_grafo_service.costo_de_articulo(session, cuadrado.id)
+    costo_disco = await costeo_grafo_service.costo_de_articulo(session, disco.id)
+
+    # 40 minutos de corte por peso (30 y 10); los 30 de formado, sólo del primero.
+    assert round(costo_cuadrado.minutos_mano_obra, 4) == 60
+    assert round(costo_disco.minutos_mano_obra, 4) == 10
+
+
 async def test_la_fermentacion_no_suma_mano_de_obra_ni_cif(session):
     await _make_centro(session, tarifa=4500)
     harina = await _make_insumo(session, precio=780)

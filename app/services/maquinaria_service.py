@@ -128,8 +128,15 @@ def calcular_bachas(cantidad: float, capacidad: float) -> int:
     return int(veces.to_integral_value(rounding="ROUND_CEILING"))
 
 
-def minutos_de_operacion(operacion: ProcesoOperacion, maquina: Maquina, cantidad: float) -> tuple[int, int]:
-    """(bachas, minutos) de una operación sobre una cantidad dada."""
+def minutos_de_operacion(
+    operacion: ProcesoOperacion, maquina: Maquina, cantidad: float, unidades: float | None = None
+) -> tuple[int, int]:
+    """(bachas, minutos) de una operación sobre una cantidad dada.
+
+    `cantidad` va en la unidad del lote y decide las bachas. `unidades` son las
+    piezas que salen de ella, para `minutos_por_unidad`; sin el dato se usa
+    `cantidad`.
+    """
     # Los `or 0` no son decoración: los defaults de columna sólo se aplican al
     # persistir, así que una operación recién construida en memoria llega con
     # los enteros en None.
@@ -137,7 +144,7 @@ def minutos_de_operacion(operacion: ProcesoOperacion, maquina: Maquina, cantidad
     bachas = max(bachas, 1)
     minutos = bachas * ((maquina.minutos_setup or 0) if maquina else 0)
     minutos += bachas * (operacion.minutos_por_bacha or 0)
-    minutos += (operacion.minutos_por_unidad or 0) * cantidad
+    minutos += (operacion.minutos_por_unidad or 0) * (cantidad if unidades is None else unidades)
     minutos += (maquina.minutos_limpieza or 0) if maquina else 0
     return bachas, int(round(minutos))
 

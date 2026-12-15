@@ -13,6 +13,9 @@ hace que dos productos de la misma masa no terminen costando lo mismo:
     costo_rama    = masa_consumida × costo_kg_masa
                   + minutos_operario × (costo_hora_planta + tasa_cif_hora)
 
+Los `minutos_directos` de una salida (el formado) son por el lote completo del
+proceso destinado a ese producto, y los paga sólo esa salida.
+
 La máquina no tiene tarifa propia: su costo entra por su depreciación, que es
 parte del CIF (cif-y-depreciacion).
 
@@ -85,7 +88,9 @@ class CostoArticulo:
         return self.costo_total / self.cantidad_buena if self.cantidad_buena else 0.0
 
 
-async def _minutos_operario(session: AsyncSession, proceso: Proceso, cantidad: float) -> float:
+async def _minutos_operario(
+    session: AsyncSession, proceso: Proceso, cantidad: float, unidades: float | None
+) -> float:
     """Minutos de operario del proceso: las etapas con `requiere_operario`.
 
     Una etapa que ocupa máquina sin operario —la fermentación— suma tiempo de
@@ -99,7 +104,7 @@ async def _minutos_operario(session: AsyncSession, proceso: Proceso, cantidad: f
         maquina = await maquinaria_service.resolver_maquina(
             session, operacion.maquina_tipo, operacion.capacidad_minima
         )
-        _bachas, minutos = maquinaria_service.minutos_de_operacion(operacion, maquina, cantidad)
+        _bachas, minutos = maquinaria_service.minutos_de_operacion(operacion, maquina, cantidad, unidades)
         total += minutos
     return total
 
@@ -217,15 +222,19 @@ async def costo_de_articulo(
             )
         costo.minutos_mano_obra += linea.minutos_directos or 0
 
-    costo.minutos_mano_obra += await _minutos_operario(session, proceso, proceso.lote_referencia)
+    salidas = [linea for linea in proceso.lineas if linea.rol in ROLES_SALIDA]
+    coproductos = [linea for linea in salidas if linea.rol == "COPRODUCTO"]
+    # Con coproductos las etapas son de todo el lote: cuentan las piezas de
+    # todas las salidas, y el reparto de abajo le deja a cada una su parte.
+    costo.minutos_mano_obra += await _minutos_operario(
+        session, proceso, proceso.lote_referencia, _unidades_de(salidas if coproductos else [salida], proceso)
+    )
     costo.costo_mano_obra = costo.minutos_mano_obra / 60 * costo_hora
     costo.costo_cif = costo.minutos_mano_obra / 60 * cif.tasa_hora
 
     # ── Reparto del costo conjunto (design.md D7) ──────────────────────────
     # El residuo sin valor no recibe costo: su peso se absorbe entre las salidas
     # buenas. Si no, el postre se vería más barato de lo que es.
-    salidas = [linea for linea in proceso.lineas if linea.rol in ROLES_SALIDA]
-    coproductos = [linea for linea in salidas if linea.rol == "COPRODUCTO"]
     if coproductos:
         peso_util = sum(_peso_de_salida(linea) for linea in salidas)
         peso_propio = _peso_de_salida(salida)
@@ -241,6 +250,12 @@ async def costo_de_articulo(
             fila["importe"] *= proporcion
             fila["cantidad"] *= proporcion
 
+    # El formado de esta salida es sólo suyo: va después del reparto conjunto.
+    minutos_propios = salida.minutos_directos or 0
+    costo.minutos_mano_obra += minutos_propios
+    costo.costo_mano_obra += minutos_propios / 60 * costo_hora
+    costo.costo_cif += minutos_propios / 60 * cif.tasa_hora
+
     costo.cantidad_buena = _cantidad_buena(salida, producto, proceso)
     if not costo.cantidad_buena:
         costo.pendientes.append(
@@ -249,9 +264,43 @@ async def costo_de_articulo(
     return costo
 
 
+def _en_kilos(linea: ProcesoLinea) -> bool:
+    return (linea.unidad or "").strip().upper() == "KG"
+
+
+def _piezas_del_lote(salida: ProcesoLinea, proceso: Proceso) -> float | None:
+    """Piezas que rinde el lote entero destinado a esta salida, por su gramaje.
+
+    None si no se puede deducir: sin gramaje, con un lote que no está en kilos,
+    o en un coproducto, que se lleva sólo la parte del lote que declara.
+    """
+    if not salida.gramaje_g or salida.rol == "COPRODUCTO" or proceso.lote_unidad != "KG":
+        return None
+    merma = 1 - (salida.merma_pct or 0) / 100
+    return proceso.lote_referencia * merma / (salida.gramaje_g / 1000)
+
+
+def _unidades_de(salidas: list[ProcesoLinea], proceso: Proceso) -> float | None:
+    """Piezas que salen del lote, o None si alguna salida no se puede contar."""
+    total = 0.0
+    for salida in salidas:
+        piezas = _piezas_del_lote(salida, proceso)
+        if piezas is None:
+            if not salida.cantidad:
+                return None
+            if not _en_kilos(salida):
+                piezas = salida.cantidad
+            elif salida.gramaje_g:
+                piezas = salida.cantidad / (salida.gramaje_g / 1000)
+            else:
+                return None
+        total += piezas
+    return total
+
+
 def _peso_de_salida(linea: ProcesoLinea) -> float:
     """Peso de una salida, para repartir el costo conjunto por peso."""
-    if linea.gramaje_g and linea.cantidad:
+    if linea.gramaje_g and linea.cantidad and not _en_kilos(linea):
         return linea.cantidad * linea.gramaje_g / 1000
     return linea.cantidad or 0
 
@@ -260,6 +309,16 @@ def _cantidad_buena(salida: ProcesoLinea, producto: Productos, proceso: Proceso)
     """Cuánto sale efectivamente de la rama, en la unidad base del artículo."""
     rendimiento = (salida.rendimiento_pct or 100) / 100
     merma = 1 - (salida.merma_pct or 0) / 100
+    if producto.unidad_base == "UN":
+        # El gramaje manda sobre la cantidad, igual que en la explosión: una
+        # cantidad en kilos dejaría el costo por kilo y no por unidad.
+        piezas = _piezas_del_lote(salida, proceso)
+        if piezas is not None:
+            return piezas
+        if salida.cantidad and _en_kilos(salida):
+            if not salida.gramaje_g:
+                return 0.0
+            return salida.cantidad * merma / (salida.gramaje_g / 1000)
     if salida.cantidad:
         return salida.cantidad * rendimiento * merma
     if salida.gramaje_g:
