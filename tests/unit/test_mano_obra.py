@@ -136,7 +136,7 @@ async def _spec_dic(session):
 async def _producto(session, **overrides):
     defaults = dict(
         codigo="P1", categoria="PANADERIA", nombre="Pan", utilidad=30, precio_actual=1000,
-        unidad_medida="UN", lote_produccion=100, tiempo_produccion=3, responsable="Panaderia",
+        unidad_medida="UN", lote_produccion=100, tiempo_produccion=180, responsable="Panaderia",
         is_producto=True, habilitado=True, prioridad=10,
     )
     defaults.update(overrides)

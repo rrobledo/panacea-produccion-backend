@@ -122,7 +122,7 @@ async def test_excepciones_por_categoria_y_por_producto(session):
 
 async def _producto_del_spec(session):
     """MP 112,74 + empaque 10 + MO 69,78 + CIF 36,72 por unidad (lote de 100, 1 hora)."""
-    producto = await _producto(session, tiempo_produccion=1)
+    producto = await _producto(session, tiempo_produccion=60)
     await _receta(session, producto, await _insumo(session, "Harina", 1127.4), 10)
     await _receta(session, producto, await _insumo(session, "Bolsa", 10, "EMPAQUE"), 100)
     await configurar_mano_obra(session, costo_hora=6978)  # 100 horas → horas normales 100

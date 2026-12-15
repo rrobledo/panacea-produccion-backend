@@ -213,7 +213,7 @@ async def test_endpoint_cuadra_con_el_costo_de_fabrica(client, session, motor_gr
 async def test_producto_por_receta_tiene_una_capa(client, session):
     harina = await _insumo(session, "Harina", 1000)
     bolsa = await _insumo(session, "Bolsa", 10, "EMPAQUE")
-    pan = await _producto(session, lote_produccion=100, tiempo_produccion=1)
+    pan = await _producto(session, lote_produccion=100, tiempo_produccion=60)
     session.add_all([
         Costos(producto_id=pan.id, insumo_id=harina.id, cantidad=10),
         Costos(producto_id=pan.id, insumo_id=bolsa.id, cantidad=100),

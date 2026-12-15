@@ -105,7 +105,7 @@ async def test_un_precio_rechazado_o_propuesto_no_cuenta(session):
 
 async def test_cada_mes_usa_su_mano_de_obra(session):
     harina = await _insumo(session, 0)
-    producto = await _producto(session, harina, tiempo_produccion=1)
+    producto = await _producto(session, harina, tiempo_produccion=60)
     await configurar_mano_obra(session, costo_hora=10_000, periodo=OCT)
     await configurar_mano_obra(session, costo_hora=11_000, periodo=NOV)
 
@@ -219,7 +219,7 @@ async def test_resumen_con_variacion_por_componente(client, session):
     """De 200 a 220: +15 de materia prima y +5 de mano de obra."""
     harina = await _insumo(session, 165)
     session.add_all([_precio(harina, 150, OCT), _precio(harina, 165, NOV)])
-    producto = await _producto(session, harina, tiempo_produccion=1)
+    producto = await _producto(session, harina, tiempo_produccion=60)
     await configurar_mano_obra(session, costo_hora=50, periodo=OCT)
     await configurar_mano_obra(session, costo_hora=55, periodo=NOV)
     session.add_all([ParametrosPeriodo(periodo=OCT, pct_fabrica=0, pct_locales=0)])

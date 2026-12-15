@@ -91,9 +91,9 @@ async def get_cost_by_product(
         pendientes_config.append(cif_service.PENDIENTE_SIN_CONFIGURAR)
 
     # Todo por unidad; los importes del lote se derivan al final.
-    # tiempo_produccion son horas de mano de obra por lote: valen la mano de
+    # tiempo_produccion son minutos de mano de obra por lote: valen la mano de
     # obra y absorben los costos de fábrica (CIF) a la tasa del mes.
-    horas_mo_lote = prod.tiempo_produccion
+    horas_mo_lote = horas_lote = (prod.tiempo_produccion or 0) / 60
     u_mp = sum_mp / lote_produccion
     u_empaque = sum_empaque / lote_produccion
     u_mo = horas_mo_lote * mano_obra.costo_hora / lote_produccion
@@ -167,7 +167,7 @@ async def get_cost_by_product(
     # Cuántos lotes entran en las horas normales del mes, y la utilidad del
     # mes después de cubrir los costos de fábrica y la depreciación.
     lotes_mensuales = (
-        int(cif.horas_normales / prod.tiempo_produccion) if prod.tiempo_produccion and cif.horas_normales else 0
+        int(round(cif.horas_normales / horas_lote, 6)) if horas_lote and cif.horas_normales else 0
     )
     venta_estimada_mensual = round(lote_produccion * lotes_mensuales * precio_actual, 2)
     costo_estimado_mensual = round(lote_produccion * lotes_mensuales * u_insumos, 2)
@@ -188,7 +188,7 @@ async def get_cost_by_product(
         "tiempo_produccion": prod.tiempo_produccion,
         # Horas de mano de obra del lote y tasa CIF del mes con la que se
         # valuó `costo_lote_fab` (cif-y-depreciacion).
-        "horas_mo_lote": horas_mo_lote,
+        "horas_mo_lote": round(horas_mo_lote, 4),
         "tasa_cif_hora": round(cif.tasa_hora, 2),
         "costeo_por_capas": bool(capas is not None and grafo_ok),
         "pendientes_costeo": pendientes,
